@@ -1,0 +1,41 @@
+# Data Catalog background worker. One instance per worker id:
+#   sudo systemctl enable --now data-catalog-worker@1
+# Several instances may run; the global limit on HDD-heavy jobs (WORKER_MAX_HEAVY_JOBS / Settings)
+# is enforced in the PostgreSQL queue, not per instance.
+[Unit]
+Description=Data Catalog worker %i
+Documentation=file:///opt/data-catalog/README.md
+# Never run data jobs unless the HDD is mounted and the storage services are up
+RequiresMountsFor=/data
+Wants=postgresql.service clickhouse-server.service
+After=network-online.target postgresql.service clickhouse-server.service
+
+[Service]
+Type=simple
+User=datacatalog
+Group=datacatalog
+WorkingDirectory=/opt/data-catalog/worker
+EnvironmentFile=/opt/data-catalog/.env
+Environment=PYTHONPATH=/opt/data-catalog/worker
+Environment=PYTHONUNBUFFERED=1
+# Verifies mount, configured device and free space (exit 2/3/4 with an actionable message in the journal)
+ExecStartPre=+/opt/data-catalog/scripts/check_storage.sh
+ExecStart=/opt/data-catalog/venv/bin/python -m catalog_worker.main --id %H-%i
+# SIGTERM: running jobs finish their current chunk, checkpoint and are requeued (attempt not counted).
+# If the stop timeout passes, SIGKILL is sent; the job then resumes from its last committed chunk anyway.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=120
+Restart=always
+RestartSec=5
+# Keep interactive queries ahead of background work on shared disks/CPU
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

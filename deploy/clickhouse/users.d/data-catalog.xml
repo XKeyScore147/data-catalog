@@ -1,0 +1,22 @@
+<!-- Install to /etc/clickhouse-server/users.d/data-catalog.xml and set the password hash:
+     echo -n 'your-password' | sha256sum   -> paste into password_sha256_hex -->
+<clickhouse>
+    <users>
+        <catalog>
+            <password_sha256_hex>REPLACE_WITH_SHA256_OF_CH_PASSWORD</password_sha256_hex>
+            <networks><ip>127.0.0.1</ip><ip>::1</ip></networks>
+            <profile>catalog</profile>
+            <quota>default</quota>
+            <access_management>0</access_management>
+        </catalog>
+    </users>
+    <profiles>
+        <catalog>
+            <!-- worker defaults; interactive queries add tighter per-query limits -->
+            <max_memory_usage>6000000000</max_memory_usage>
+            <max_bytes_before_external_group_by>2000000000</max_bytes_before_external_group_by>
+            <max_bytes_before_external_sort>2000000000</max_bytes_before_external_sort>
+            <async_insert>0</async_insert>
+        </catalog>
+    </profiles>
+</clickhouse>

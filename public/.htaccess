@@ -1,0 +1,21 @@
+# Front controller: everything that is not an existing file goes to index.php
+Options -Indexes
+DirectoryIndex index.php
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    # RewriteBase must match the Alias (APP_BASE_PATH)
+    RewriteBase /data-catalog/
+    # Pass the Authorization header to PHP (needed for bearer API keys under mod_php / CGI)
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ index.php [QSA,L]
+</IfModule>
+<FilesMatch "\.(html)$">
+    Require all denied
+</FilesMatch>
+<IfModule mod_headers.c>
+    <FilesMatch "\.(js|css|svg)$">
+        Header set Cache-Control "public, max-age=604800"
+    </FilesMatch>
+</IfModule>
