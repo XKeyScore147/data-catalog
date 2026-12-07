@@ -20,7 +20,72 @@ A single-machine portal served at **http://localhost/data-catalog/** under XAMPP
 
 ---
 
-## 1. Install (Ubuntu 22.04/24.04 + XAMPP)
+## 0. One-command install (recommended)
+
+On a fresh Ubuntu 22.04/24.04 x86_64 server with the data HDD attached:
+
+```bash
+sudo bash data-catalog-installer-0.1.0.run --data-device /dev/sdb1 --with-sample
+```
+
+The installer is one self-extracting file. Build it from this repository with `scripts/build_installer.sh`; it is
+written to `dist/`. In about 5 minutes it:
+
+1. Checks the machine: Ubuntu version, x86_64, systemd, RAM and port 80.
+2. Mounts the HDD at `/data` by UUID in `/etc/fstab`, with `nofail` plus a mount guard on every data service.
+3. Installs the apt packages.
+4. Installs the app into `/opt/data-catalog` with a Python venv, and generates secrets in `.env` (mode 640).
+5. Puts the PostgreSQL cluster on `/data/postgres`.
+6. Installs ClickHouse 25.3 LTS on `/data/clickhouse`, pinned and sha512-verified, and locks the built-in `default` user.
+7. Installs XAMPP 8.2.12, pinned and sha256-verified, with a systemd unit for Apache only.
+8. Runs migrations and creates an admin. The password is printed and saved to `/root/data-catalog-credentials.txt`.
+9. Starts the worker services.
+10. Runs the health check. With `--with-sample` it also imports the sample dataset and searches it through the REST API.
+
+| Option | Meaning |
+|---|---|
+| `--data-device DEV` | Partition to mount at `/data` (`/dev/sdb1`, `UUID=…`, `LABEL=…`). Not needed if `/data` is already mounted. The installer refuses the system disk, a disk that is mounted elsewhere, and a whole disk that has partitions. |
+| `--format` | Create ext4 on `--data-device`, **only if it is blank**. A disk that has a filesystem is never formatted. |
+| `--no-hdd` | Development only: data stays on the system disk and the mount check is off. |
+| `--listen 0.0.0.0` | Serve the portal and API to the network. The default is `127.0.0.1`, this machine only. |
+| `--admin-user`, `--admin-password` | Initial admin. Defaults: `admin` and a generated password. On an upgrade, `--admin-password` resets the password. |
+| `--workers N` | Worker services to run (default 2). |
+| `--with-sample` | Generate the sample data and run an end-to-end import and search check. |
+| `--replace-webserver` | Stop and disable a system apache2 or nginx that holds port 80. |
+| `--uninstall [--purge]` | Remove services, units and Apache config. `--purge` also drops the portal database, the ClickHouse tables, `/opt/data-catalog` and `/data/{staging,exports,logs}`. `/data/incoming` and the installed packages are always kept. |
+
+**Upgrade:** run a newer installer the same way, with no options. Secrets, accounts and data are kept. Migrations
+are applied, and workers restart gracefully: running jobs checkpoint and resume.
+
+**Reinstalled OS, same HDD:** run the installer with `--data-device` on the new system. It finds the existing
+PostgreSQL cluster and the root-only copy of the settings that it keeps in `/data/.data-catalog/`, so the
+databases, accounts, API keys and stored connection passwords all keep working.
+
+**Health check at any time:**
+
+```bash
+sudo /opt/data-catalog/scripts/doctor.sh
+```
+
+**Bundled build:** `scripts/build_installer.sh --bundle` builds a ~310 MB variant with the XAMPP installer and the
+ClickHouse packages inside. The server then needs no access to GitHub or SourceForge. It still needs the Ubuntu apt
+mirror and PyPI, so this is not a fully air-gapped install.
+
+Tested on fresh Ubuntu 24.04 systemd containers, each run ending with a green health check:
+
+- fresh install on a blank disk with `--format`
+- upgrade re-run (14 s)
+- restart, including the HDD-missing case: PostgreSQL, ClickHouse and the workers refuse to start
+- reinstall onto a disk from a previous installation
+- uninstall, purge, and reinstall after a purge
+- `--no-hdd`
+- the bundled build with GitHub and SourceForge unreachable
+
+Not tested: Ubuntu 22.04, real hardware, and boot-time mounting by udev (containers have no udev).
+
+The manual steps below do the same thing by hand.
+
+## 1. Manual install (Ubuntu 22.04/24.04 + XAMPP)
 
 Every command below is meant to be run in order. Paths assume the code is at `/opt/data-catalog` and the HDD is mounted at `/data`.
 
