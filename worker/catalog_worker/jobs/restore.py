@@ -113,23 +113,49 @@ def _restore_pg(ctx, path, base, fmt):
     return {"host": sock, "port": port, "user": "restore", "database": "restore", "data_dir": data}
 
 
+def _mysql_tool(*names):
+    """Find a MySQL/MariaDB binary: MYSQL_BIN_DIR first (e.g. aaPanel's /www/server/mysql/bin), then PATH."""
+    bindir = config.get("MYSQL_BIN_DIR") or ""
+    for n in names:
+        if bindir and os.access(os.path.join(bindir, n), os.X_OK):
+            return os.path.join(bindir, n)
+    for n in names:
+        if shutil.which(n):
+            return shutil.which(n)
+    return None
+
+
 def _restore_mysql(ctx, path, base):
     data, sock = os.path.join(base, "mysqldata"), os.path.join(base, "mysql.sock")
-    daemon = shutil.which("mariadbd") or shutil.which("mysqld") or "/usr/sbin/mariadbd"
+    daemon = _mysql_tool("mariadbd", "mysqld")
+    if not daemon:
+        raise ValueError("MySQL dump restores need mysqld or mariadbd (set MYSQL_BIN_DIR if it is not on PATH)")
+    ver = subprocess.run([daemon, "--version"], capture_output=True, text=True).stdout
+    is_mysql = "mariadb" not in ver.lower()
+    # MySQL needs its basedir (share/ files) when it is installed outside /usr, e.g. /www/server/mysql
+    basedir = [f"--basedir={os.path.dirname(os.path.dirname(daemon))}"] if is_mysql else []
+    user = config.get("STAGING_RUN_AS") or ("mysql" if os.geteuid() == 0 else None)
     if not os.path.isdir(os.path.join(data, "mysql")):
-        inst = shutil.which("mariadb-install-db") or shutil.which("mysql_install_db")
-        user = config.get("STAGING_RUN_AS") or ("mysql" if os.geteuid() == 0 else None)
-        args = [inst, "--no-defaults", f"--datadir={data}", "--auth-root-authentication-method=normal", "--skip-test-db"]
+        inst = None if is_mysql else _mysql_tool("mariadb-install-db", "mysql_install_db")
+        if inst:
+            args = [inst, "--no-defaults", f"--datadir={data}", "--auth-root-authentication-method=normal", "--skip-test-db"]
+        else:  # MySQL 5.7+/8: the server initializes its own data directory (root@localhost, no password)
+            args = [daemon, "--no-defaults", *basedir, f"--datadir={data}", "--initialize-insecure",
+                    f"--log-error={os.path.join(base, 'mysql-init.err')}"]
         if user:
             args.append(f"--user={user}")
         r = subprocess.run(args, capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"mariadb-install-db failed: {r.stderr[-1000:]}")
+        if r.returncode != 0 or not os.path.isdir(os.path.join(data, "mysql")):
+            log = ""
+            if os.path.exists(os.path.join(base, "mysql-init.err")):
+                log = open(os.path.join(base, "mysql-init.err")).read()[-1000:]
+            raise RuntimeError(f"initializing the staging MySQL data directory failed: {(r.stderr or log)[-1000:]}")
     if not os.path.exists(sock):
-        user = config.get("STAGING_RUN_AS") or ("mysql" if os.geteuid() == 0 else None)
-        args = [daemon, "--no-defaults", f"--datadir={data}", f"--socket={sock}", "--skip-networking",
+        args = [daemon, "--no-defaults", *basedir, f"--datadir={data}", f"--socket={sock}", "--skip-networking",
                 f"--pid-file={os.path.join(base, 'mysql.pid')}", f"--log-error={os.path.join(base, 'mysql.err')}",
-                "--innodb-flush-log-at-trx-commit=0", "--skip-grant-tables=0"]
+                "--innodb-flush-log-at-trx-commit=0"]
+        if is_mysql:
+            args += ["--mysqlx=OFF", f"--secure-file-priv={base}"]
         if user:
             args.append(f"--user={user}")
             shutil.chown(base, user=user)
@@ -139,10 +165,10 @@ def _restore_mysql(ctx, path, base):
                 break
             time.sleep(0.5)
         else:
-            raise RuntimeError("staging MariaDB did not start; see " + os.path.join(base, "mysql.err"))
-    client = shutil.which("mariadb") or shutil.which("mysql")
+            raise RuntimeError("staging MySQL/MariaDB did not start; see " + os.path.join(base, "mysql.err"))
+    client = _mysql_tool("mariadb", "mysql")
     if not ctx.checkpoint.get("restored"):
-        ctx.log("Restoring dump into staging MariaDB")
+        ctx.log("Restoring dump into staging MySQL/MariaDB")
         with open(path, "rb") as fh:
             gz = fh.read(2) == b"\x1f\x8b"
         c1 = subprocess.Popen(["zcat" if gz else "cat", path], stdout=subprocess.PIPE)

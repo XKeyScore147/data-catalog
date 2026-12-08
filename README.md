@@ -20,7 +20,47 @@ A single-machine portal served at **http://localhost/data-catalog/** under XAMPP
 
 ---
 
-## 0. One-command install (recommended)
+## 0a. Install on an existing aaPanel server
+
+`install-aapanel.sh` is for a server that already runs aaPanel's Nginx and PHP, PostgreSQL and ClickHouse,
+and has its data disk at `/data`. It only adds the portal's own pieces:
+
+| Piece | Where |
+|---|---|
+| Code | `/www/wwwroot/data-catalog` |
+| Settings and private `php.ini` | `/etc/data-catalog` |
+| Data (incoming, staging, exports) | `/data/apps/data-catalog` |
+| PHP | `data-catalog-php-fpm.service`, using aaPanel PHP with the `pdo_pgsql` extension loaded only for this pool |
+| Web | one Nginx vhost on port 8088 that answers only the LAN, Tailscale and localhost, plus matching UFW rules |
+| Databases | its own PostgreSQL database and role, and its own ClickHouse user, limited to its own database |
+| Workers | `data-catalog-worker@N.service` |
+
+aaPanel's `php.ini` and php-fpm, other vhosts, `postgresql.conf`/`pg_hba.conf`, the ClickHouse configs, MySQL and
+cloudflared are not modified. The portal is not reachable through a Cloudflare tunnel that targets port 80.
+
+```bash
+sudo ./install-aapanel.sh --with-sample
+```
+
+Options:
+
+| Option | Meaning |
+|---|---|
+| `--php 83` | aaPanel PHP version |
+| `--port 8088` | Port of the portal's vhost |
+| `--allow CIDR,…` | Networks allowed to open the portal (default: the LAN subnet, plus Tailscale) |
+| `--workers N` | Number of worker services |
+| `--uninstall [--purge]` | Remove the portal; `--purge` also drops its databases and files |
+
+Re-running the script upgrades the installation. It was tested on an Ubuntu 26.04 stand-in with aaPanel-built
+PHP 8.3.37 (without pdo_pgsql and with `proc_open` disabled), Nginx with aaPanel vhosts, PostgreSQL 18 and
+ClickHouse 26.8. The tests covered:
+
+- install, re-run, restart, and purge followed by reinstall
+- sample import, API search, all four export formats, and MySQL 8 and PostgreSQL dump restores
+- before/after checksums of the other apps' configs and data
+
+## 0. One-command install on a fresh server
 
 On a fresh Ubuntu 22.04/24.04 x86_64 server with the data HDD attached:
 
