@@ -451,7 +451,7 @@ async function tabQuality(el, ctx) {
           h('td', { class: 'num' }, c.invalid != null ? [fmt.n(c.invalid), h('div', { class: 'tiny muted' }, `not a valid ${c.search_type}`)] : h('span', { class: 'muted' }, '—')),
           h('td', { class: 'num' }, fmt.n(c.distinct), ' ', c.distinct_kind !== 'exact' ? kindBadge(c.distinct_kind) : null),
           h('td', { class: 'small' }, c.min ?? ''), h('td', { class: 'small' }, c.max ?? ''),
-          h('td', { class: 'small' }, c.top_values?.length && c.top_values[0].count <= 1 ? h('span', { class: 'muted' }, 'no value repeats') : (c.top_values || []).slice(0, 4).map(v => h('div', { class: 'row nowrap' }, h('div', { class: 'hbar', style: { width: '60px' } }, h('i', { style: { width: (100 * v.count / Math.max(1, c.top_values[0].count)) + '%' } })),
+          h('td', { class: 'small' }, (c.top_values_kind || '').startsWith('skipped') ? h('span', { class: 'muted' }, 'mostly unique values') : c.top_values?.length && c.top_values[0].count <= 1 ? h('span', { class: 'muted' }, 'no value repeats') : (c.top_values || []).slice(0, 4).map(v => h('div', { class: 'row nowrap' }, h('div', { class: 'hbar', style: { width: '60px' } }, h('i', { style: { width: (100 * v.count / Math.max(1, c.top_values[0].count)) + '%' } })),
             h('span', { class: 'sample', title: v.value }, v.value === '' ? '(blank)' : v.value), h('span', { class: 'muted' }, fmt.n(v.count)))))))))));
   }));
 }

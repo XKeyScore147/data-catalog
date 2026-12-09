@@ -10,6 +10,11 @@ from .. import ch, db
 
 SAMPLE_ABOVE_ROWS = 20_000_000   # top values / distinct on a deterministic ~1% sample above this size
 EXACT_DISTINCT_MAX_ROWS = 5_000_000
+# Top-value lists are skipped for near-unique columns (ids, names, addresses): every value would
+# have a count of 1, and grouping hundreds of millions of distinct strings exhausts query memory.
+TOP_VALUES_MAX_DISTINCT = 1_000_000
+TOP_VALUES_MAX_UNIQUE_SHARE = 0.2
+PROFILE_SETTINGS = {"max_execution_time": 0}
 
 
 def run(ctx) -> dict:
@@ -21,14 +26,16 @@ def run(ctx) -> dict:
     vid = d["active_version_id"]
     tvs = db.all(conn, """SELECT tv.*, t.name FROM table_versions tv JOIN catalog_tables t ON t.id = tv.table_id
                           WHERE tv.version_id = %s ORDER BY t.name""", (vid,))
+    profiles = {}
     for i, tv in enumerate(tvs):
         ctx.check()
         ctx.set_progress(force=True, phase=f"profiling {tv['name']}", rows=i, total_rows=len(tvs))
         prof = profile_table(conn, tv)
+        profiles[tv["table_id"]] = prof
         db.execute(conn, """INSERT INTO table_profiles (table_id, version_id, profile) VALUES (%s, %s, %s)
                             ON CONFLICT (table_id, version_id) DO UPDATE SET profile = EXCLUDED.profile, computed_at = now()""",
                    (tv["table_id"], vid, db.jsonb(prof)))
-    ensure_summary_dashboard(conn, database_id, tvs)
+    ensure_summary_dashboard(conn, database_id, tvs, profiles)
     db.execute(conn, "DELETE FROM widget_cache WHERE database_id = %s", (database_id,))
     ctx.set_progress(force=True, rows=len(tvs))
     return {"tables_profiled": len(tvs), "version_id": vid}
@@ -55,7 +62,7 @@ def profile_table(conn, tv: dict) -> dict:
         if c["type"] in ("Int64", "Float64", "Decimal", "Date", "DateTime"):
             exprs.append(f"toString(min({q})) AS `mn_{c['col']}`")
             exprs.append(f"toString(max({q})) AS `mx_{c['col']}`")
-    r = ch.client().query(f"SELECT {', '.join(exprs)} FROM {t}").first_item
+    r = ch.client().query(f"SELECT {', '.join(exprs)} FROM {t}", settings=PROFILE_SETTINGS).first_item
     search = {(s["col"], s["id_type"]): s for s in db.all(conn, "SELECT col, id_type FROM search_fields WHERE table_id = %s AND enabled", (tv["table_id"],))}
     for c in cols:
         col = c["col"]
@@ -64,19 +71,26 @@ def profile_table(conn, tv: dict) -> dict:
                 "distinct": int(r[f"d_{col}"]), "distinct_kind": "exact" if exact_distinct else "approximate"}
         if f"mn_{col}" in r:
             info["min"], info["max"] = r[f"mn_{col}"], r[f"mx_{col}"]
-        if c["type"] not in ("JSON",):
+        near_unique = info["distinct"] > TOP_VALUES_MAX_DISTINCT and info["distinct"] > TOP_VALUES_MAX_UNIQUE_SHARE * max(1, n - info["blank"])
+        if near_unique:
+            info["top_values"] = []
+            info["top_values_kind"] = "skipped: mostly unique values"
+        elif c["type"] not in ("JSON",):
             q = ch.ident(col)
             top = ch.client().query(
                 f"SELECT toString({q}) AS v, count() AS c FROM {t} {sample_where} GROUP BY v ORDER BY c DESC, v LIMIT 10",
-                settings={"max_execution_time": 120}).result_rows
+                settings={"max_execution_time": 600}).result_rows
             factor = 100 if sampled else 1
             info["top_values"] = [{"value": v, "count": int(cnt) * factor} for v, cnt in top]
             info["top_values_kind"] = "sampled" if sampled else "exact"
         for id_type in ("mobile", "email"):
             if (col, id_type) in search:
+                # one lookup entry per record and field, so count() == distinct records (uniqExact over
+                # billions of ids would need tens of GB of memory)
                 valid = int(ch.client().command(
-                    f"SELECT uniqExact(record_id) FROM {ch.table('lookup_index')} WHERE table_id = {int(tv['table_id'])} "
-                    f"AND version_id = {int(tv['index_version_id'])} AND field = '{col}' AND id_type = '{id_type}'"))
+                    f"SELECT count() FROM {ch.table('lookup_index')} WHERE table_id = {int(tv['table_id'])} "
+                    f"AND version_id = {int(tv['index_version_id'])} AND field = '{col}' AND id_type = '{id_type}'",
+                    settings=PROFILE_SETTINGS))
                 info["search_type"] = id_type
                 info["invalid"] = max(0, n - info["blank"] - valid)
                 info["invalid_kind"] = "exact"
@@ -89,7 +103,7 @@ def profile_table(conn, tv: dict) -> dict:
     return out
 
 
-def ensure_summary_dashboard(conn, database_id: str, tvs: list[dict]) -> None:
+def ensure_summary_dashboard(conn, database_id: str, tvs: list[dict], profiles: dict | None = None) -> None:
     if db.one(conn, "SELECT 1 FROM dashboards WHERE database_id = %s AND is_summary", (database_id,)) or not tvs:
         return
     widgets = []
@@ -100,8 +114,16 @@ def ensure_summary_dashboard(conn, database_id: str, tvs: list[dict]) -> None:
         x += 3
     main = max(tvs, key=lambda t: t["row_count"])
     cols = main["columns"]
-    cat = next((c for c in cols if c["type"] == "String" and c["col"] not in ("email", "mobile", "name")
-                and not any(k in c["col"] for k in ("email", "mobile", "phone", "name", "id"))), None)
+    distinct = {c["col"]: c.get("distinct") for c in ((profiles or {}).get(main["table_id"]) or {}).get("columns", [])}
+    # a chart category needs few distinct values; grouping a near-unique column (phone numbers,
+    # addresses) over a large table on every dashboard view would exhaust query memory
+    cands = [c for c in cols if c["type"] == "String" and c["col"] not in ("email", "mobile", "name")
+             and not any(k in c["col"] for k in ("email", "mobile", "phone", "name", "id", "alt", "address"))
+             and (distinct.get(c["col"]) is None or 1 < distinct[c["col"]] <= 5000)]
+    if distinct:
+        cands = [c for c in cands if distinct.get(c["col"]) is not None]
+        cands.sort(key=lambda c: distinct[c["col"]])
+    cat = cands[0] if cands else None
     date = next((c for c in cols if c["type"] in ("Date", "DateTime")), None)
     num = next((c for c in cols if c["type"] in ("Float64", "Decimal") and not c["col"].endswith("id")), None)
     y = 2
