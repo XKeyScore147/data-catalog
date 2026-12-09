@@ -40,10 +40,106 @@ def file_kind(path: str) -> str:
     if ext in (".jsonl", ".ndjson"):
         return "jsonl"
     if ext == ".json":
-        return "json"
+        return _sniff_json(path)
     if ext == ".parquet":
         return "parquet"
     return "csv"
+
+
+# ---------------------------------------------------------------------------------
+# JSON flavours: a ".json" file may be an array, one object, JSON Lines (mongoexport's
+# default) or documents simply concatenated. MongoDB Extended JSON wrappers are unwrapped.
+# ---------------------------------------------------------------------------------
+_SNIFF_CACHE: dict = {}
+_DECODER = json.JSONDecoder()
+
+
+def _sniff_json(path: str) -> str:
+    """'jsonl' when the file holds one JSON object per line, else 'json'."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return "json"
+    key = (path, st.st_mtime_ns, st.st_size)
+    if key in _SNIFF_CACHE:
+        return _SNIFF_CACHE[key]
+    kind = "json"
+    with open(path, "rb") as f:
+        head = f.read(4096).lstrip(b"\xef\xbb\xbf \t\r\n")
+        if head[:1] == b"{":
+            f.seek(0)
+            line = f.readline(16 * 1024 * 1024)
+            if line.endswith(b"\n"):
+                try:
+                    docs = _decode_line(line)
+                    rest = f.read(4096).strip()
+                    if docs and all(isinstance(d, dict) for d in docs) and rest[:1] == b"{":
+                        kind = "jsonl"
+                except ValueError:
+                    pass
+    _SNIFF_CACHE[key] = kind
+    return kind
+
+
+def _decode_line(raw: bytes) -> list:
+    """All JSON values on one line ("{...} {...}" included)."""
+    text = raw.decode("utf-8-sig", "strict").strip()
+    out, i, n = [], 0, len(text)
+    while i < n:
+        doc, i = _DECODER.raw_decode(text, i)
+        out.append(doc)
+        while i < n and text[i] in " \t\r\n,":
+            i += 1
+    return out
+
+
+def _ms_to_iso(ms) -> str | None:
+    try:
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    except (ValueError, OverflowError, OSError, TypeError):
+        return None
+
+
+def unwrap_extjson(v):
+    """MongoDB Extended JSON (mongoexport) -> plain values: {"$oid": x} -> x, {"$date": ...} -> ISO text, ..."""
+    if isinstance(v, list):
+        return [unwrap_extjson(x) for x in v]
+    if not isinstance(v, dict):
+        return v
+    if len(v) in (1, 2) and all(isinstance(k, str) and k.startswith("$") for k in v):
+        k = next(iter(v))
+        x = v[k]
+        if k in ("$oid", "$symbol", "$uuid", "$numberDecimal"):
+            return str(x)
+        if k in ("$numberLong", "$numberInt"):
+            try:
+                return int(x)
+            except (TypeError, ValueError):
+                return x
+        if k == "$numberDouble":
+            try:
+                f = float(x)
+                return None if f != f or f in (float("inf"), float("-inf")) else f
+            except (TypeError, ValueError):
+                return x
+        if k == "$date":
+            if isinstance(x, dict) and "$numberLong" in x:
+                return _ms_to_iso(x["$numberLong"])
+            if isinstance(x, (int, float)):
+                return _ms_to_iso(x)
+            return x
+        if k == "$binary":
+            return x.get("base64") if isinstance(x, dict) else x
+        if k == "$timestamp" and isinstance(x, dict):
+            return x.get("t")
+        if k == "$regularExpression" and isinstance(x, dict):
+            return x.get("pattern")
+        if k == "$regex":
+            return x
+        if k in ("$minKey", "$maxKey", "$undefined"):
+            return None
+    return {k: unwrap_extjson(x) for k, x in v.items()}
 
 
 # ---------------------------------------------------------------------------------
@@ -303,7 +399,8 @@ class JsonConnector(Connector):
                     if not raw.strip():
                         continue
                     try:
-                        yield json.loads(raw), line, None
+                        for doc in _decode_line(raw):
+                            yield unwrap_extjson(doc), line, None
                     except ValueError as e:
                         yield Reject(str(line), f"invalid JSON: {e}", raw[:500].decode("utf-8", "replace")), line, None
             return
@@ -314,15 +411,45 @@ class JsonConnector(Connector):
             ijson = None
         start = int(cursor.get("index", 0))
         with open(ref, "rb") as f:
-            if ijson is not None:
-                items = ijson.items(f, "item", use_float=True)
+            head = f.read(4096).lstrip(b"\xef\xbb\xbf \t\r\n")
+            f.seek(0)
+            f.seek(3 if f.read(3) == b"\xef\xbb\xbf" else 0)
+            if head[:1] == b"[":
+                if ijson is not None:
+                    items = ijson.items(f, "item", use_float=True)
+                else:
+                    items = json.load(f)
             else:
-                data = json.load(f)
-                items = data if isinstance(data, list) else next((v for v in data.values() if isinstance(v, list)), [data])
+                items = self._top_level_docs(f, ijson)
             for i, doc in enumerate(items):
                 if i < start:
                     continue
-                yield doc, i + 1, None
+                yield unwrap_extjson(doc), i + 1, None
+
+    @staticmethod
+    def _top_level_docs(f, ijson):
+        """Concatenated documents ({..}{..} / {..}\\n{..}), or one object (its first list of objects, if any)."""
+        if ijson is not None:
+            values = ijson.items(f, "", multiple_values=True, use_float=True)
+        else:
+            text = f.read().decode("utf-8", "strict")
+            values = _decode_line(text.encode())
+        it = iter(values)
+        first = next(it, None)
+        if first is None:
+            return
+        second = next(it, None)
+        if second is None:   # a single object: {"data": [ {...}, ... ]} -> its records
+            if isinstance(first, dict):
+                inner = next((v for v in first.values() if isinstance(v, list) and v and isinstance(v[0], dict)), None)
+                if inner is not None:
+                    yield from inner
+                    return
+            yield first
+            return
+        yield first
+        yield second
+        yield from it
 
     def preview(self, ref: str, fmt: dict | None = None, limit: int = 20) -> dict:
         ref = check_inside_roots(ref)
@@ -363,11 +490,12 @@ class JsonConnector(Connector):
                         if not raw.strip():
                             continue
                         try:
-                            doc = json.loads(raw)
+                            docs = _decode_line(raw)
                         except ValueError as e:
                             rejects.append(Reject(str(line), f"invalid JSON: {e}", raw[:500].decode("utf-8", "replace")))
                             continue
-                        rows.append(self._row(doc, name, line, seq, paths))
+                        for k, doc in enumerate(docs):
+                            rows.append(self._row(unwrap_extjson(doc), name, line, seq, paths, sub=k))
                     if not rows and not rejects:
                         return
                     end = {"offset": f.tell(), "line": line}
@@ -385,10 +513,11 @@ class JsonConnector(Connector):
                 yield Batch(rows, rejects, {"index": start_idx}, {"index": idx}, rows_pos=idx)
 
     @staticmethod
-    def _row(doc, name, n, seq, paths):
+    def _row(doc, name, n, seq, paths, sub=0):
         vals = {p: get_path(doc, p) for p in paths} if paths else flatten_paths(doc)
         vals["__doc__"] = doc
-        return Row(ref=f"{name}:{n}", rid=f"{seq:03d}-{n:09d}", values=vals, line=n)
+        tail = f".{sub}" if sub else ""   # several documents on one line
+        return Row(ref=f"{name}:{n}{tail}", rid=f"{seq:03d}-{n:09d}{tail}", values=vals, line=n)
 
 
 # ---------------------------------------------------------------------------------
