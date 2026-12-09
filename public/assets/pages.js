@@ -318,10 +318,16 @@ route(/^\/api$/, page => {
   // tester
   const testerKey = h('input', { placeholder: 'dck_… (empty = use your browser session)', style: { width: '100%' }, class: 'mono' });
   const tType = sel(['mobile', 'email'], 'mobile'), tValue = h('input', { value: '+919876543210' }), tScope = sel(['all', 'database'], 'all'),
-    tDb = sel([['', '—']], ''), tLimit = h('input', { type: 'number', value: 25, style: { width: '70px' } }), tCursor = h('input', { placeholder: 'cursor (optional)' });
+    tDb = sel([['', '—']], ''), tLimit = h('input', { type: 'number', value: 25, style: { width: '70px' } }), tCursor = h('input', { placeholder: 'cursor (optional)' }),
+    tRecord = h('input', { type: 'checkbox', checked: true });
+  // picking a database means "search only that database"; "all" hides the picker
+  const syncScope = () => { tDb.style.display = tScope.value === 'database' ? '' : 'none'; };
+  tScope.addEventListener('change', () => { syncScope(); updCurl(); });
+  tDb.addEventListener('change', () => { if (tDb.value) tScope.value = 'database'; syncScope(); updCurl(); });
+  tRecord.addEventListener('change', () => updCurl());
   const tEndpoint = sel([['POST /api/v1/search', 'POST /api/v1/search'], ['GET /api/v1/databases', 'GET /api/v1/databases']], 'POST /api/v1/search');
   const resEl = h('div'), curlEl = h('pre', { class: 'code' });
-  const body = () => { const b = { type: tType.value, value: tValue.value, scope: tScope.value, limit: +tLimit.value }; if (tScope.value === 'database') b.database_id = tDb.value; if (tCursor.value) b.cursor = tCursor.value; return b; };
+  const body = () => { const b = { type: tType.value, value: tValue.value, scope: tScope.value, limit: +tLimit.value || 25 }; if (!tRecord.checked) b.include_record = false; if (tScope.value === 'database') b.database_id = tDb.value; if (tCursor.value) b.cursor = tCursor.value; return b; };
   const updCurl = () => {
     const url = location.origin + BASE + (tEndpoint.value.includes('search') ? '/api/v1/search' : '/api/v1/databases');
     const key = testerKey.value || '<YOUR_API_KEY>';
@@ -341,9 +347,9 @@ route(/^\/api$/, page => {
     mount(resEl, h('div', { class: 'row mb' }, h('span', { class: 'badge ' + (r.ok ? 'ok' : 'err') }, `HTTP ${r.status}`), h('span', { class: 'muted' }, `${Math.round(performance.now() - t0)} ms round trip`)), h('pre', { class: 'code', style: { maxHeight: '420px' } }, pretty));
     loadLogs();
   };
-  mount(tester, h('div', { class: 'form' }, field('API key', testerKey), h('div', { class: 'row' }, tEndpoint), h('div', { class: 'row' }, tType, tValue, tScope, tDb, field('limit', tLimit), tCursor),
+  mount(tester, h('div', { class: 'form' }, field('API key', testerKey), h('div', { class: 'row' }, tEndpoint), h('div', { class: 'row' }, tType, tValue, tScope, tDb, field('limit', tLimit), tCursor, h('label', { class: 'row' }, tRecord, ' include full record')),
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => send().catch(fail) }, 'Send request'))), h('h3', { class: 'mt' }, 'cURL'), curlEl, h('h3', { class: 'mt' }, 'Response'), resEl);
-  GET('/ui-api/databases?per_page=200').then(r => { dbs = r.items; mount(tDb, r.items.map(d => h('option', { value: d.id }, d.id))); updCurl(); }).catch(fail);
+  GET('/ui-api/databases?per_page=200').then(r => { dbs = r.items; mount(tDb, r.items.map(d => h('option', { value: d.id }, d.name ? `${d.name} (${d.id})` : d.id))); syncScope(); updCurl(); }).catch(fail);
   updCurl();
   mount(page, pageHead('API Access', h('span', null, 'REST endpoint: ', h('code', null, location.origin + BASE + '/api/v1/search')), h('button', { class: 'primary', onclick: () => keyForm(null) }, '+ Create API key')),
     h('div', { class: 'card' }, h('h2', null, 'API keys'), keysEl),
@@ -362,11 +368,13 @@ Authorization: Bearer <key>
   "database_id": "db_sales_history",   // required when scope = database
   "limit": 25,                          // 1..100
   "cursor": "<next_cursor>",            // optional
-  "country": "IN"                       // optional, for local-format numbers
+  "country": "IN",                      // optional, local numbers
+  "include_record": true                // default: full row per result
 }
 200 → {"type","normalized","scope","database_id",
        "results":[{"database_id","database_name","table",
-                   "record_id","matched_fields":[..],"value","stored_values":[..]}],
+                   "record_id","matched_fields":[..],"value","stored_values":[..],
+                   "record":{"<column>": value, …}}],
        "next_cursor": null | "…", "took_ms"}
 A valid search with no matches returns "results": [].
 Errors: 401 bad/revoked key · 404 database not permitted

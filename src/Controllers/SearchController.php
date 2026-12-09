@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace DataCatalog\Controllers;
 
-use DataCatalog\{Auth, ClickHouseException, Db, HttpException, LookupService, Principal, Request};
+use DataCatalog\{Auth, Catalog, ClickHouse, ClickHouseException, Db, HttpException, LookupService, Principal, Request};
 
 /** Global Search (browser), REST API v1, API key management, request logs. */
 final class SearchController
@@ -27,12 +27,21 @@ final class SearchController
         $p = Auth::requireApiPrincipal($r);
         Auth::enforceRateLimit($p);
         return self::logged($r, $p, function () use ($p, $r) {
-            $res = self::run($p, $r->json());
+            $in = $r->json();
+            $res = self::run($p, $in);
+            $withRecord = filter_var($in['include_record'] ?? true, FILTER_VALIDATE_BOOLEAN);
+            $records = $withRecord ? self::recordsFor($p, $res['results']) : [];
             // contract: result records only carry the documented fields
-            $res['results'] = array_map(fn($x) => [
-                'database_id' => $x['database_id'], 'database_name' => $x['database_name'], 'table' => $x['table'],
-                'record_id' => $x['record_id'], 'matched_fields' => $x['matched_fields'], 'value' => $x['value'], 'stored_values' => $x['stored_values'], 'masked_value' => $x['masked_value'],
-            ], $res['results']);
+            $res['results'] = array_map(function ($x) use ($withRecord, $records) {
+                $o = [
+                    'database_id' => $x['database_id'], 'database_name' => $x['database_name'], 'table' => $x['table'],
+                    'record_id' => $x['record_id'], 'matched_fields' => $x['matched_fields'], 'value' => $x['value'], 'stored_values' => $x['stored_values'], 'masked_value' => $x['masked_value'],
+                ];
+                if ($withRecord) {
+                    $o['record'] = $records[$x['table_id'] . ':' . $x['version_id'] . ':' . $x['record_id']] ?? null;
+                }
+                return $o;
+            }, $res['results']);
             return $res;
         }, '/api/v1/search');
     }
@@ -42,6 +51,39 @@ final class SearchController
         $p = Auth::requireApiPrincipal($r);
         Auth::enforceRateLimit($p);
         return self::logged($r, $p, fn() => ['databases' => self::searchableDatabases($p)], '/api/v1/databases');
+    }
+
+    /**
+     * Full rows for a page of search hits: one primary-key lookup per table (tables are ORDER BY _rid).
+     * Keys "table_id:version_id:record_id" => {column name => value}; hidden columns stay hidden.
+     */
+    private static function recordsFor(Principal $p, array $results): array
+    {
+        $byTable = [];
+        foreach ($results as $x) {
+            $byTable[$x['database_id'] . '|' . $x['table_id'] . '|' . $x['version_id']][] = $x['record_id'];
+        }
+        $out = [];
+        foreach ($byTable as $k => $rids) {
+            [$dbId, $tid, $vid] = explode('|', $k);
+            try {
+                $t = Catalog::table($dbId, (int)$tid);   // active published version (lookup keys carry its data version)
+            } catch (HttpException $e) {
+                continue;   // version no longer readable: leave record null
+            }
+            $cols = Catalog::visibleColumns($t, $p);
+            $sel = implode(', ', array_merge(['`_rid`'], array_map(fn($c) => ClickHouse::ident($c['col']), $cols)));
+            $rows = ClickHouse::select("SELECT $sel FROM " . Catalog::physical($t['ch_table']) . ' WHERE _rid IN {rids:Array(String)}',
+                ['rids' => array_values(array_unique($rids))], ['max_execution_time' => 20])['rows'];
+            foreach ($rows as $row) {
+                $rec = [];
+                foreach ($cols as $c) {
+                    $rec[$c['name']] = $row[$c['col']] ?? null;
+                }
+                $out[$tid . ':' . $vid . ':' . $row['_rid']] = $rec;
+            }
+        }
+        return $out;
     }
 
     private static function run(Principal $p, array $in): array

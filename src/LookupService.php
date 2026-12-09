@@ -29,7 +29,8 @@ final class LookupService
         if (!is_string($value) || trim($value) === '' || strlen($value) > 320) {
             throw new HttpException(422, 'value is required');
         }
-        $scope = (string)($in['scope'] ?? 'all');
+        // a database_id without an explicit scope means "search that database"
+        $scope = (string)($in['scope'] ?? (!empty($in['database_id']) ? 'database' : 'all'));
         if (!in_array($scope, ['all', 'database'], true)) {
             throw new HttpException(422, "scope must be 'all' or 'database'");
         }
@@ -126,6 +127,7 @@ final class LookupService
                 'database_name' => $dbname,
                 'table' => $tname,
                 'table_id' => $tid,
+                'version_id' => (int)$r['version_id'],
                 'record_id' => $r['record_id'],
                 'matched_fields' => $fields,
                 'value' => $shown,
