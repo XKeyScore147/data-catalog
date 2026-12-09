@@ -67,7 +67,7 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json
 [[ "$code" == 401 ]] && ok "REST API requires an API key (401)" || bad "REST API without key → $code (expected 401)" "Authorization header must reach PHP (check $WEB_CONF)"
 leak=0  # unknown paths return the portal page (200), so look at the content, not the status
 for path in .env ../.env %2e%2e/.env src/Config.php ../src/Config.php; do
-  curl -s --path-as-is "$BASE/$path" | grep -qE 'PG_PASSWORD=|<\?php' && { leak=1; bad "$path is downloadable over HTTP!" "Only $APP_DIR/public may be served (check $WEB_CONF)."; }
+  curl -s --path-as-is "$BASE/$path" | grep -E 'PG_PASSWORD=|<\?php' >/dev/null && { leak=1; bad "$path is downloadable over HTTP!" "Only $APP_DIR/public may be served (check $WEB_CONF)."; }
 done
 (( leak == 0 )) && ok "secrets and source files are not served over HTTP"
 

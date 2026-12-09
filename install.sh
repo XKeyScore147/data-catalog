@@ -335,7 +335,7 @@ export DEBIAN_FRONTEND=noninteractive
 PKGS=(postgresql postgresql-client python3 python3-venv p7zip-full zip unzip rsync curl ca-certificates
       jq net-tools util-linux e2fsprogs bc acl tzdata sudo)
 [[ $MYSQL_RESTORE == 1 ]] && PKGS+=(mariadb-server mariadb-client)
-missing=(); for p in "${PKGS[@]}"; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" || missing+=("$p"); done
+missing=(); for p in "${PKGS[@]}"; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep "ok installed" >/dev/null || missing+=("$p"); done
 if (( ${#missing[@]} )); then
   info "installing: ${missing[*]}"
   run apt-get update
@@ -547,7 +547,7 @@ fi
 php_ver=$("$LAMPP/bin/php" -r 'echo PHP_VERSION;')
 "$LAMPP/bin/php" -r 'exit(version_compare(PHP_VERSION, "8.1.0", ">=") ? 0 : 1);' || die "XAMPP's PHP $php_ver is too old (8.1+ needed)." "Install XAMPP 8.2: remove $LAMPP or upgrade it."
 for m in pdo_pgsql curl openssl mbstring json; do
-  "$LAMPP/bin/php" -m | grep -qix "$m" || die "XAMPP's PHP lacks the $m extension." "Enable extension=$m in $LAMPP/etc/php.ini"
+  "$LAMPP/bin/php" -m | grep -ix "$m" >/dev/null || die "XAMPP's PHP lacks the $m extension." "Enable extension=$m in $LAMPP/etc/php.ini"
 done
 tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo UTC); tz=${tz:-UTC}
 sed -i "s#^;\?date.timezone\s*=.*#date.timezone = $tz#" "$LAMPP/etc/php.ini"

@@ -121,7 +121,7 @@ PY
 }
 pg() { (cd / && sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 "$@"); }
 nginx_reload() { run nginx -t && run nginx -s reload; }
-ufw_active() { command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; }
+ufw_active() { command -v ufw >/dev/null && ufw status 2>/dev/null | grep '^Status: active' >/dev/null; }
 
 [[ $EUID -eq 0 ]] || { echo "Please run as root: sudo $0 $*" >&2; exit 1; }
 touch "$LOG"; chmod 600 "$LOG"
@@ -188,10 +188,13 @@ mountpoint -q "$DATA_ROOT" || die "$DATA_ROOT is not a mounted disk." "Mount the
 "$PHP_BIN_REAL" -r 'exit(version_compare(PHP_VERSION, "8.1.0", ">=") ? 0 : 1);' || die "PHP in $PHP_DIR is older than 8.1."
 command -v nginx >/dev/null || die "nginx not found." "This installer expects aaPanel's Nginx."
 [[ -d $VHOST_DIR ]] || die "$VHOST_DIR not found." "This installer expects aaPanel's Nginx vhost directory."
-nginx -T 2>/dev/null | grep -qE "include +$VHOST_DIR/\*\.conf" || die "Nginx does not include $VHOST_DIR/*.conf."
-NGINX_USER=$(nginx -T 2>/dev/null | awk '$1=="user" {gsub(";","",$2); print $2; exit}'); NGINX_USER=${NGINX_USER:-www}
+# Read the full config once: piping it into a reader that stops early (grep -q, awk exit) makes nginx
+# die of SIGPIPE, which pipefail turns into a random failure on servers with many sites.
+NGINX_T=$(nginx -T 2>/dev/null || true)
+grep -E "include +$VHOST_DIR/\*\.conf" <<<"$NGINX_T" >/dev/null || die "Nginx does not include $VHOST_DIR/*.conf."
+NGINX_USER=$(awk '$1=="user" && !u {gsub(";","",$2); u=$2} END {print u}' <<<"$NGINX_T"); NGINX_USER=${NGINX_USER:-www}
 id "$NGINX_USER" >/dev/null 2>&1 || die "Nginx user '$NGINX_USER' does not exist."
-command -v pg_lsclusters >/dev/null && PG_CLUSTER=$(pg_lsclusters -h | awk '$4=="online" {print $1"/"$2" port "$3" "$6; exit}') || PG_CLUSTER=""
+command -v pg_lsclusters >/dev/null && PG_CLUSTER=$(pg_lsclusters -h | awk '$4=="online" && !_d {_d=1; print $1"/"$2" port "$3" "$6}') || PG_CLUSTER=""
 [[ -n "$PG_CLUSTER" ]] || die "No running PostgreSQL cluster found." "Start PostgreSQL (systemctl status postgresql)."
 PG_PORT=$(awk '{print $3}' <<<"$PG_CLUSTER")
 if ! curl -sf --noproxy '*' -m 5 http://127.0.0.1:8123/ping >/dev/null; then
@@ -203,7 +206,7 @@ CH_SVC_USER=$(systemctl show -p User --value clickhouse-server 2>/dev/null); CH_
 id "$CH_SVC_USER" >/dev/null 2>&1 || die "ClickHouse service user '$CH_SVC_USER' does not exist."
 [[ -d /etc/clickhouse-server/users.d ]] || die "/etc/clickhouse-server/users.d not found."
 # our port must be free unless it is already ours
-if ss -ltnH "sport = :$PORT" | grep -q . && ! grep -qs "listen $PORT" "$VHOST"; then
+if ss -ltnH "sport = :$PORT" | grep . >/dev/null && ! grep -qs "listen $PORT" "$VHOST"; then
   die "Port $PORT is already in use." "Pick another with --port."
 fi
 mem_gb=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
@@ -212,8 +215,8 @@ ok "PostgreSQL $PG_CLUSTER; ClickHouse $(clickhouse-server --version 2>/dev/null
 
 # allowed networks
 if [[ -z "$ALLOW_CIDRS" ]]; then
-  dev=$(ip route show default | awk '{print $5; exit}')
-  lan=$(ip -o -4 addr show dev "$dev" 2>/dev/null | awk '{print $4; exit}')
+  dev=$(ip route show default | awk '!_d {_d=1; print $5}')
+  lan=$(ip -o -4 addr show dev "$dev" 2>/dev/null | awk '!_d {_d=1; print $4}')
   [[ -n "$lan" ]] && ALLOW_CIDRS=$(python3 -c "import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)" "$lan")
   ip link show tailscale0 >/dev/null 2>&1 && ALLOW_CIDRS="${ALLOW_CIDRS:+$ALLOW_CIDRS,}100.64.0.0/10"
 fi
@@ -230,7 +233,7 @@ step "System packages"
 export DEBIAN_FRONTEND=noninteractive
 PKGS=(python3-venv rsync unzip zip jq curl git libpq-dev build-essential autoconf pkg-config)
 if apt-cache show 7zip >/dev/null 2>&1; then PKGS+=(7zip); else PKGS+=(p7zip-full); fi
-missing=(); for p in "${PKGS[@]}"; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" || missing+=("$p"); done
+missing=(); for p in "${PKGS[@]}"; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep "ok installed" >/dev/null || missing+=("$p"); done
 if (( ${#missing[@]} )); then
   info "installing: ${missing[*]}"
   run apt-get update
@@ -454,7 +457,7 @@ request_terminate_timeout = 120s
 catch_workers_output = yes
 EOF
 chmod 644 "$ETC_DIR/php.ini" "$ETC_DIR/php-fpm.conf"
-"$APP_DIR/bin/php" -m | grep -qx pdo_pgsql || die "The portal's PHP does not load pdo_pgsql." "Check $ETC_DIR/php.ini"
+"$APP_DIR/bin/php" -m | grep -x pdo_pgsql >/dev/null || die "The portal's PHP does not load pdo_pgsql." "Check $ETC_DIR/php.ini"
 cat >/etc/systemd/system/data-catalog-php-fpm.service <<EOF
 # Written by install-aapanel.sh
 [Unit]
@@ -591,8 +594,8 @@ else
   (( rc == 0 )) || die "The health check reported problems (see above)." "Fix them, then: sudo $APP_DIR/scripts/doctor.sh"
 fi
 
-lan_ip=$(ip -o -4 addr show dev "$(ip route show default | awk '{print $5; exit}')" | awk '{split($4,a,"/"); print a[1]; exit}')
-ts_ip=$(ip -o -4 addr show dev tailscale0 2>/dev/null | awk '{split($4,a,"/"); print a[1]; exit}' || true)
+lan_ip=$(ip -o -4 addr show dev "$(ip route show default | awk '!_d {_d=1; print $5}')" | awk '!_d {_d=1; split($4,a,"/"); print a[1]}')
+ts_ip=$(ip -o -4 addr show dev tailscale0 2>/dev/null | awk '!_d {_d=1; split($4,a,"/"); print a[1]}' || true)
 printf '\n%s%s✓ Data Catalog Portal %s is %s.%s\n\n' "$B" "$G" "$APP_VERSION" "$([[ $UPGRADE == 1 ]] && echo upgraded || echo installed)" "$N"
 printf '  LAN:        %shttp://%s:%s/data-catalog/%s\n' "$B" "$lan_ip" "$PORT" "$N"
 [[ -n "$ts_ip" ]] && printf '  Tailscale:  http://%s:%s/data-catalog/\n' "$ts_ip" "$PORT"
