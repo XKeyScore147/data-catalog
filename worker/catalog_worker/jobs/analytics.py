@@ -77,12 +77,27 @@ def profile_table(conn, tv: dict) -> dict:
             info["top_values_kind"] = "skipped: mostly unique values"
         elif c["type"] not in ("JSON",):
             q = ch.ident(col)
-            top = ch.client().query(
-                f"SELECT toString({q}) AS v, count() AS c FROM {t} {sample_where} GROUP BY v ORDER BY c DESC, v LIMIT 10",
-                settings={"max_execution_time": 600}).result_rows
             factor = 100 if sampled else 1
+            if info["distinct"] > TOP_VALUES_MAX_DISTINCT:
+                # many distinct values: a full GROUP BY could exhaust memory. topK keeps a fixed-size
+                # summary; then count just those candidates (fixed memory too).
+                cands = ch.client().query(f"SELECT topK(10)(toString({q})) FROM {t} {sample_where}",
+                                          settings=PROFILE_SETTINGS).first_row[0]
+                top = []
+                if cands:
+                    arr = "[" + ", ".join("'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'" for v in cands) + "]"
+                    rows = ch.client().query(
+                        f"SELECT toString({q}) AS v, count() AS c FROM {t} {sample_where} {'AND' if sample_where else 'WHERE'} "
+                        f"has({arr}, toString({q})) GROUP BY v ORDER BY c DESC, v", settings=PROFILE_SETTINGS).result_rows
+                    top = rows[:10]
+                kind = "approximate"
+            else:
+                top = ch.client().query(
+                    f"SELECT toString({q}) AS v, count() AS c FROM {t} {sample_where} GROUP BY v ORDER BY c DESC, v LIMIT 10",
+                    settings=PROFILE_SETTINGS).result_rows
+                kind = "sampled" if sampled else "exact"
             info["top_values"] = [{"value": v, "count": int(cnt) * factor} for v, cnt in top]
-            info["top_values_kind"] = "sampled" if sampled else "exact"
+            info["top_values_kind"] = kind
         for id_type in ("mobile", "email"):
             if (col, id_type) in search:
                 # one lookup entry per record and field, so count() == distinct records (uniqExact over
