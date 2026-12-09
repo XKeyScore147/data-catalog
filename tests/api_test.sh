@@ -35,19 +35,19 @@ check "GET /databases (scoped key) lists only db_sales_history" "$(body "$R" | j
 
 # --- mobile, scope all: the same number written 3 ways in contacts + local format → one result per record
 R=$(api "$KEY_ALL" -d '{"type":"mobile","value":"+919876543210","scope":"all","limit":25}' "$BASE/api/v1/search")
-echo "      mobile/all → $(body "$R" | jq -c '[.results[] | {database_id, table, record_id, matched_fields, masked_value}]')"
+echo "      mobile/all → $(body "$R" | jq -c '[.results[] | {database_id, table, record_id, matched_fields, value, stored_values}]')"
 check "mobile scope=all finds records [$(ms "$R") ms]" "$(body "$R" | jq '.results | length > 0')"
 check "one result per record (no duplicate record ids)" "$(body "$R" | jq '[.results[] | "\(.database_id)/\(.table)/\(.record_id)"] | length == (unique | length)')"
 # file imports use <file seq>-<line> record ids: contact id 1 is line 2 of contacts.csv
 check "contact id 1 matched both mobile and alt_mobile in one result" "$(body "$R" | jq '[.results[] | select(.table=="Contacts" and .record_id=="001-000000002") | .matched_fields | sort] == [["alt_mobile","mobile"]]')"
-check "identifier masked, raw value absent from response" "$(body "$R" | grep -q 9876543210 && echo false || echo true)"
-check "result fields match contract" "$(body "$R" | jq '.results[0] | has("database_id") and has("database_name") and has("table") and has("record_id") and has("matched_fields") and has("masked_value")')"
+check "full matched value returned (no masking)" "$(body "$R" | jq '.results[0].value == "+919876543210"')"
+check "result fields match contract" "$(body "$R" | jq '.results[0] | has("database_id") and has("database_name") and has("table") and has("record_id") and has("matched_fields") and has("value") and has("stored_values")')"
 R2=$(api "$KEY_ALL" -d '{"type":"mobile","value":"098765 43210","scope":"all","limit":25}' "$BASE/api/v1/search")
 check "local-format query normalizes to the same results" "$( [ "$(body "$R" | jq -c '.results')" = "$(body "$R2" | jq -c '.results')" ] && echo true || echo false)"
 
 # --- email, scope database (case-insensitive)
 R=$(api "$KEY_ALL" -d '{"type":"email","value":"orders@example.com","scope":"database","database_id":"db_sales_history","limit":25}' "$BASE/api/v1/search")
-echo "      email/database → $(body "$R" | jq -c '[.results[] | {table, record_id, matched_fields, masked_value}]')"
+echo "      email/database → $(body "$R" | jq -c '[.results[] | {table, record_id, matched_fields, value, stored_values}]')"
 check "email scope=database finds Orders@Example.com and orders@example.com [$(ms "$R") ms]" "$(body "$R" | jq '[.results[].record_id] | (index("001-000000002") != null) and (index("001-000000003") != null)')"
 check "scope=database returns only that database" "$(body "$R" | jq '[.results[].database_id] | unique == ["db_sales_history"]')"
 

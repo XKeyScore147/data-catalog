@@ -31,7 +31,7 @@ final class SearchController
             // contract: result records only carry the documented fields
             $res['results'] = array_map(fn($x) => [
                 'database_id' => $x['database_id'], 'database_name' => $x['database_name'], 'table' => $x['table'],
-                'record_id' => $x['record_id'], 'matched_fields' => $x['matched_fields'], 'masked_value' => $x['masked_value'],
+                'record_id' => $x['record_id'], 'matched_fields' => $x['matched_fields'], 'value' => $x['value'], 'stored_values' => $x['stored_values'], 'masked_value' => $x['masked_value'],
             ], $res['results']);
             return $res;
         }, '/api/v1/search');

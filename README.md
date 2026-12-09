@@ -7,7 +7,7 @@ A single-machine portal served at **http://localhost/data-catalog/** under XAMPP
 - **Analytics**: per-database dashboards (KPI/bar/line/table widgets, drag/resize, filters, drill-down, saved relationships),
   data quality profiles, server-side record browsing with saved views, exports (CSV/XLSX/Parquet/PDF).
 - **Search**: one shared mobile/email lookup index used by Global Search and `POST /api/v1/search`, with API keys,
-  per-database permissions, rate limits, masking and no raw search values in logs.
+  per-database permissions, rate limits and no raw search values in logs.
 
 | Layer | Technology | Holds |
 |---|---|---|
@@ -321,7 +321,7 @@ This creates:
 4. Search: Mobile/Email fields are pre-selected → Next → *Start import*. A job id is returned immediately, with a Job Center link.
 5. The database opens on its summary dashboard. Try Records, Data Quality, Exports and Import History (rejected rows with file/line/reason).
 6. Import `sales_history` the same way as "Sales History" (its id becomes `db_sales_history`).
-7. **Global Search** → Mobile `9876543210` → results are grouped by database/table, with masked identifiers and all matched fields per record.
+7. **Global Search** → Mobile `9876543210` → results are grouped by database/table, with the matched value and all matched fields per record.
 8. **API Access** → create a key (shown once) → use the built-in tester or the cURL example.
 
 ### 2.3 Automated acceptance tests
@@ -336,7 +336,7 @@ Set `ADMIN_USER`/`ADMIN_PASS` (and `BASE_URL` if the portal is not at http://loc
 | `cd worker && python3 tests/test_resume_boundaries.py` | A resumed read yields exactly the chunks of the first attempt (CSV with multi-line quoted fields, JSONL) |
 | `node tests/e2e/import_split_csv.js /data/incoming/sample/retail_split "Retail Split"` | Phase 2: the 50-CSV wizard import, end to end in the browser |
 | `node tests/e2e/phase3_analytics.js db_retail_split` | Phase 3: dashboard loads and filters, drill-down, records paging/filters/drawer, CSV/XLSX/Parquet/PDF exports and downloads, data quality |
-| `tests/api_test.sh` | Phase 4: 25 API checks (both scopes, normalization, one result per record, masking, cursor, 401/404/422/429, revocation, logs without raw values) |
+| `tests/api_test.sh` | Phase 4: 25 API checks (both scopes, normalization, one result per record, matched values, cursor, 401/404/422/429, revocation, logs without raw values) |
 | `tests/acceptance_crash_resume.sh` | While a 1M-row import runs: widget, records, both searches and an export stay fast. The worker is SIGKILLed and restarted, and the import resumes with no duplicates |
 | `tests/acceptance_crash_before_checkpoint.sh` | Crash after the ClickHouse insert but before the checkpoint: no duplicate rows or index entries |
 | `tests/acceptance_refresh.sh` | A refresh stays invisible in UI, records and API until publish. Publish switches data and index together. Rollback works |
@@ -361,7 +361,7 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '
 curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '{"type":"email","value":"orders@example.com","scope":"database","database_id":"db_sales_history","limit":25}' http://localhost/data-catalog/api/v1/search | jq
 ```
 
-A response has `results[]` with `database_id, database_name, table, record_id, matched_fields, masked_value`, plus `next_cursor`.
+A response has `results[]` with `database_id, database_name, table, record_id, matched_fields, value, stored_values`, plus `next_cursor`. `value` is the full normalized identifier (e.g. `+919876543210`); `stored_values` is how it is written in the record. `masked_value` is still sent for older clients and now holds the same full value.
 A search with no match returns `200` with `"results": []`. Error responses:
 - `401`: missing, invalid or revoked key.
 - `404`: database not granted to the key. The response does not reveal whether the database exists.

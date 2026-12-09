@@ -10,7 +10,7 @@ Two message modes:
             last message to your business number.
 
 Sending never raises: a notification problem must not fail or retry the import that triggered it.
-The token and full phone numbers are never written to logs.
+The access token is never written to logs.
 """
 from __future__ import annotations
 
@@ -29,8 +29,9 @@ _NUM = re.compile(r"^\+?[1-9]\d{6,14}$")
 
 
 def mask(num: str) -> str:
+    """Display form of a recipient number (shown in full; masking was removed at the admin's request)."""
     d = re.sub(r"\D", "", num or "")
-    return f"+{d[:2]}…{d[-2:]}" if len(d) > 4 else "…"
+    return f"+{d}" if d else "-"
 
 
 def settings(conn) -> dict:
@@ -86,7 +87,7 @@ def _post(cfg: dict, token: str, body: dict) -> tuple[bool, str]:
 
 
 def send(conn, params: list[str], text: str, force: bool = False) -> list[dict]:
-    """Send to every configured recipient. Returns [{to (masked), ok, detail}]."""
+    """Send to every configured recipient. Returns [{to, ok, detail}]."""
     cfg = settings(conn)
     if not force and not cfg.get("enabled"):
         return []

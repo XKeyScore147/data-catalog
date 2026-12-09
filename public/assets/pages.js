@@ -149,14 +149,14 @@ route(/^\/search$/, (page, _m, params) => {
     } catch (e) { mount(out, errBox(e)); }
   };
   const renderResults = r => {
-    if (!results.length) { mount(out, h('div', { class: 'card empty' }, `No records found for ${r.normalized_masked} (${r.type}) in ${r.scope === 'all' ? 'enabled databases' : r.database_id}.`)); return; }
+    if (!results.length) { mount(out, h('div', { class: 'card empty' }, `No records found for ${r.normalized} (${r.type}) in ${r.scope === 'all' ? 'enabled databases' : r.database_id}.`)); return; }
     const groups = {};
     results.forEach(x => { const k = x.database_id + '|' + x.table; (groups[k] ??= { db: x.database_name, dbid: x.database_id, table: x.table, rows: [] }).rows.push(x); });
-    mount(out, h('div', { class: 'row mb muted' }, `${results.length}${cursor ? '+' : ''} record(s) for `, h('b', null, r.normalized_masked), ` · ${r.took_ms} ms · grouped by database and table`),
+    mount(out, h('div', { class: 'row mb muted' }, `${results.length}${cursor ? '+' : ''} record(s) for `, h('b', null, r.normalized), ` · ${r.took_ms} ms · grouped by database and table`),
       Object.values(groups).map(g => h('div', { class: 'card resgroup' }, h('div', { class: 'rgh' }, h('a', { href: `#/db/${g.dbid}` }, g.db), h('span', { class: 'muted' }, '›'), g.table, h('span', { class: 'badge' }, g.rows.length)),
-        h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Record ID', 'Matched fields', 'Identifier', ''].map(x => h('th', null, x)))),
+        h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Record ID', 'Matched fields', 'Value', ''].map(x => h('th', null, x)))),
           h('tbody', null, g.rows.map(x => h('tr', { class: 'click', onclick: () => recordDrawer(x.database_id, x.table_id, x.record_id, x.matched_fields) },
-            h('td', { class: 'mono' }, x.record_id), h('td', null, x.matched_fields.map(f => h('span', { class: 'tag' }, f))), h('td', { class: 'mono' }, x.masked_value), h('td', null, h('a', { href: '#' , onclick: e => e.preventDefault() }, 'Details')))))))),
+            h('td', { class: 'mono' }, x.record_id), h('td', null, x.matched_fields.map(f => h('span', { class: 'tag' }, f))), h('td', { class: 'mono' }, (x.stored_values && x.stored_values.length ? x.stored_values : [x.value]).join(', ')), h('td', null, h('a', { href: '#' , onclick: e => e.preventDefault() }, 'Details')))))))),
       cursor ? h('button', { onclick: () => run(true) }, 'Load more') : null);
   };
   const form = h('form', { class: 'card row', onsubmit: e => { e.preventDefault(); run(false); } }, typeSeg, value, scopeSel, country, h('button', { class: 'primary', type: 'submit' }, 'Search'));
@@ -364,9 +364,9 @@ Authorization: Bearer <key>
   "cursor": "<next_cursor>",            // optional
   "country": "IN"                       // optional, for local-format numbers
 }
-200 → {"type","normalized_masked","scope","database_id",
+200 → {"type","normalized","scope","database_id",
        "results":[{"database_id","database_name","table",
-                   "record_id","matched_fields":[..],"masked_value"}],
+                   "record_id","matched_fields":[..],"value","stored_values":[..]}],
        "next_cursor": null | "…", "took_ms"}
 A valid search with no matches returns "results": [].
 Errors: 401 bad/revoked key · 404 database not permitted

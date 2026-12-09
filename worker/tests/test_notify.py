@@ -1,10 +1,9 @@
 from catalog_worker import notify
 
 
-def test_mask_hides_most_digits():
-    assert notify.mask("+919876543210") == "+91…10"
-    assert "98765" not in notify.mask("+919876543210")
-    assert notify.mask("12") == "…"
+def test_recipient_shown_in_full():
+    assert notify.mask("+91 98765-43210") == "+919876543210"
+    assert notify.mask("") == "-"
 
 
 def test_template_payload_order_and_count():

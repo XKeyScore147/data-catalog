@@ -16,7 +16,7 @@ final class LookupService
     public const MAX_LIMIT = 100;
 
     /**
-     * @return array{type:string, normalized_masked:string, scope:string, database_id:?string, results:array, next_cursor:?string, took_ms:int}
+     * @return array{type:string, normalized:string, normalized_masked:string, scope:string, database_id:?string, results:array, next_cursor:?string, took_ms:int}
      */
     public static function search(Principal $p, array $in): array
     {
@@ -76,9 +76,11 @@ final class LookupService
         }
 
         $targets = Catalog::searchTargets($dbIds, $type, $p);
+        $shown = $type === 'mobile' ? '+' . $norm : $norm;   // full value, unmasked
         $base = [
             'type' => $type,
-            'normalized_masked' => Normalizer::mask($type, $norm),
+            'normalized' => $shown,
+            'normalized_masked' => $shown,                     // kept for existing API clients; no longer masked
             'scope' => $scope,
             'database_id' => $databaseId,
             'results' => [],
@@ -101,7 +103,8 @@ final class LookupService
             $params += ['ct' => (int)$cursor[0], 'cv' => (int)$cursor[1], 'cr' => (string)$cursor[2]];
         }
         $db = ClickHouse::ident(ClickHouse::db());
-        $sql = "SELECT database_id, table_id, version_id, record_id, groupUniqArray(field) AS fields
+        $sql = "SELECT database_id, table_id, version_id, record_id, groupUniqArray(field) AS fields,
+                       groupUniqArray(5)(raw_value) AS stored_values
                   FROM $db.lookup_index
                  WHERE id_type = {t:String} AND norm_value = {v:String}
                    AND has({keys:Array(String)}, concat(toString(table_id), ':', toString(version_id), ':', field))
@@ -112,7 +115,6 @@ final class LookupService
         $rows = ClickHouse::select($sql, $params)['rows'];
         $hasMore = count($rows) > $limit;
         $rows = array_slice($rows, 0, $limit);
-        $masked = Normalizer::mask($type, $norm);
         $results = [];
         foreach ($rows as $r) {
             $tid = (int)$r['table_id'];
@@ -126,7 +128,9 @@ final class LookupService
                 'table_id' => $tid,
                 'record_id' => $r['record_id'],
                 'matched_fields' => $fields,
-                'masked_value' => $masked,
+                'value' => $shown,
+                'stored_values' => array_values($r['stored_values'] ?? []),   // as written in the record
+                'masked_value' => $shown,                                      // kept for existing API clients; no longer masked
             ];
         }
         if ($hasMore && $rows) {
