@@ -171,7 +171,7 @@ body[data-theme="candy"] .stat.k4 { background: color-mix(in srgb, var(--c4) 15%
 .dblist .meta { color: var(--muted); font-size: 12.5px; }
 .dblist .grow { flex: 1; min-width: 0; }
 .dblist .badge { margin-left: auto; }
-.bars .br { display: grid; grid-template-columns: minmax(70px, 120px) 1fr 56px; gap: 10px; align-items: center; margin: 10px 0; font-size: 13px; }
+.bars .br { display: grid; grid-template-columns: minmax(70px, 120px) minmax(30px, 1fr) auto; gap: 10px; align-items: center; margin: 10px 0; font-size: 13px; }
 .bars .br span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bars .br i { height: 12px; border-radius: 6px; background: var(--accent); display: block; min-width: 4px; }
 .bars .br span:last-child { color: var(--muted); text-align: right; }
@@ -496,7 +496,9 @@ pre.code { font-family: var(--mono); font-size: 12.5px; background: #1d1430; col
   .pagehead > button, .pagehead > a { flex: 1 1 100%; justify-content: center; }
   .card { padding: 14px; }
   .row { flex-wrap: wrap; }
-  input, select, textarea { max-width: 100%; }
+  html, body { overflow-x: clip; }   /* safety net: nothing may widen the page past the screen */
+  .bars .br > :last-child { white-space: nowrap; }
+  input, select, textarea, .fchip select, .fchip input, .maptbl input, .maptbl select { max-width: 100%; font-size: 16px; }   /* under 16px iPhone zooms the page in on tap */
   .row > input:not([type=checkbox]):not([type=radio]), .row > select { flex: 1 1 160px; min-width: 0; }
   .card > .tbl, .resgroup .tbl, .widget .tbl { display: block; overflow-x: auto; }
   .tblwrap .tbl td { max-width: 220px; }
