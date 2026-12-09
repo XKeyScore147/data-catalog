@@ -191,7 +191,13 @@ id "$NGINX_USER" >/dev/null 2>&1 || die "Nginx user '$NGINX_USER' does not exist
 command -v pg_lsclusters >/dev/null && PG_CLUSTER=$(pg_lsclusters -h | awk '$4=="online" {print $1"/"$2" port "$3" "$6; exit}') || PG_CLUSTER=""
 [[ -n "$PG_CLUSTER" ]] || die "No running PostgreSQL cluster found." "Start PostgreSQL (systemctl status postgresql)."
 PG_PORT=$(awk '{print $3}' <<<"$PG_CLUSTER")
-curl -sf http://127.0.0.1:8123/ping >/dev/null || die "ClickHouse does not answer on 127.0.0.1:8123." "systemctl status clickhouse-server"
+if ! curl -sf --noproxy '*' -m 5 http://127.0.0.1:8123/ping >/dev/null; then
+  ch_state=$(systemctl is-active clickhouse-server 2>/dev/null || true)
+  die "ClickHouse does not answer on 127.0.0.1:8123 (service state: ${ch_state:-unknown})." \
+      "journalctl -u clickhouse-server -n 30 --no-pager   (a config file it cannot read stops it from starting)"
+fi
+CH_SVC_USER=$(systemctl show -p User --value clickhouse-server 2>/dev/null); CH_SVC_USER=${CH_SVC_USER:-clickhouse}
+id "$CH_SVC_USER" >/dev/null 2>&1 || die "ClickHouse service user '$CH_SVC_USER' does not exist."
 [[ -d /etc/clickhouse-server/users.d ]] || die "/etc/clickhouse-server/users.d not found."
 # our port must be free unless it is already ours
 if ss -ltnH "sport = :$PORT" | grep -q . && ! grep -qs "listen $PORT" "$VHOST"; then
@@ -376,9 +382,10 @@ cat >"$CH_USERS_FILE.tmp" <<EOF
     </profiles>
 </clickhouse>
 EOF
-ch_owner=$(stat -c %U:%G /etc/clickhouse-server/users.d)
-chown "$ch_owner" "$CH_USERS_FILE.tmp"; chmod 640 "$CH_USERS_FILE.tmp"; mv "$CH_USERS_FILE.tmp" "$CH_USERS_FILE"
-chq() { curl -s -u "$CH_USER:$CH_PASSWORD" http://127.0.0.1:8123/ --data-binary "$1"; }
+# readable by the ClickHouse service user (an unreadable file in users.d/config.d stops ClickHouse)
+chown "root:$(id -gn "$CH_SVC_USER")" "$CH_USERS_FILE.tmp"; chmod 640 "$CH_USERS_FILE.tmp"; mv "$CH_USERS_FILE.tmp" "$CH_USERS_FILE"
+runuser -u "$CH_SVC_USER" -- test -r "$CH_USERS_FILE" || die "ClickHouse user '$CH_SVC_USER' cannot read $CH_USERS_FILE."
+chq() { curl -s --noproxy '*' -u "$CH_USER:$CH_PASSWORD" http://127.0.0.1:8123/ --data-binary "$1"; }
 for _ in $(seq 1 40); do [[ "$(chq 'SELECT 1')" == 1 ]] && break; sleep 1; done   # ClickHouse re-reads users.d on its own
 [[ "$(chq 'SELECT 1')" == 1 ]] || die "ClickHouse did not accept the new user $CH_USER." "Check /var/log/clickhouse-server/clickhouse-server.err.log"
 ok "ClickHouse user $CH_USER can only use database $CH_DB"
