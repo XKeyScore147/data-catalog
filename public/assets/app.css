@@ -407,7 +407,16 @@ pre.code { font-family: var(--mono); font-size: 12.5px; background: #1d1430; col
 .login { width: 100%; max-width: 370px; margin: auto; padding: 32px; border: 0; box-shadow: none; background: transparent; }
 .login h1 { font-size: 30px; }
 .login button.primary { justify-content: center; padding: 12px; font-size: 15px; margin-top: 4px; }
-.loginwrap > .loginform { display: flex; background: var(--surface); }
+.loginwrap > .loginform { display: flex; flex-direction: column; background: var(--surface); }
+.iwrap { position: relative; display: block; }
+.iwrap > svg { position: absolute; left: 13px; top: 50%; width: 19px; height: 19px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.iwrap > input { width: 100%; padding-left: 42px; }
+.iwrap > .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: none; border: 0; box-shadow: none; padding: 8px; color: var(--muted); cursor: pointer; display: grid; }
+.iwrap > .eye svg { width: 20px; height: 20px; }
+.iwrap > .eye.on { color: var(--accent); }
+.iwrap:has(.eye) > input { padding-right: 44px; }
+.loginfoot { display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12.5px; color: var(--muted); padding: 0 0 26px; }
+.loginfoot svg { width: 14px; height: 14px; }
 
 .tabbar, .sheetbg { display: none; }
 /* ------------------------------------------------------------------ responsive */
@@ -475,12 +484,16 @@ pre.code { font-family: var(--mono); font-size: 12.5px; background: #1d1430; col
   .loginart { background: none; padding: max(28px, env(safe-area-inset-top)) 24px 22px; min-height: 0; text-align: center; align-items: center; position: static; }
   .loginart::before { width: 340px; height: 340px; right: -140px; top: -150px; }
   .loginart::after { width: 220px; height: 220px; left: -90px; bottom: 60px; top: auto; display: block; }
-  .loginart .brand { flex-direction: column; gap: 10px; font-size: 20px; }
+  .loginart .brand { flex-direction: column; gap: 12px; font-size: 21px; }
+  .loginart { padding-top: max(56px, env(safe-area-inset-top)); padding-bottom: 8px; }
   .loginart .brand i { width: 56px; height: 56px; border-radius: 17px; background-size: 52px; box-shadow: 0 10px 24px -10px rgba(0,0,0,.35); }
-  .loginart h2 { font-size: 15px; font-weight: 500; letter-spacing: 0; line-height: 1.4; margin: 6px 0 0; max-width: none; opacity: .92; }
+  .loginart h2 { display: none; }
   .loginart p { display: none; }
-  .loginwrap > .loginform { background: none; flex: 1; align-items: flex-start; justify-content: center; padding: 0 16px max(28px, env(safe-area-inset-bottom)); position: relative; z-index: 1; }
-  .login { background: var(--surface); border-radius: 22px; box-shadow: 0 30px 60px -28px rgba(20, 8, 40, .55); padding: 26px 22px 24px; margin: 0; max-width: 420px; }
+  .loginwrap > .loginform { background: none; flex: 1; align-items: center; justify-content: flex-start; padding: 0 16px max(22px, env(safe-area-inset-bottom)); position: relative; z-index: 1; }
+  .login { background: rgba(255, 255, 255, .97); border-radius: 26px; box-shadow: 0 30px 60px -28px rgba(20, 8, 40, .6); padding: 26px 22px 24px; margin: auto 0; max-width: 420px; }
+  .login .iwrap > input { height: 50px; border-radius: 14px; }
+  .login button.primary { height: 52px; border-radius: 14px; font-size: 16px; margin-top: 8px; }
+  .loginfoot { margin-top: auto; padding: 22px 0 0; color: rgba(255, 255, 255, .88); }
   .login h1 { font-size: 24px; margin-bottom: 2px; }
   .login input { font-size: 16px; }   /* 16px+ stops iOS zooming into the field */
   .lookup { padding: 22px; }

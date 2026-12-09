@@ -349,6 +349,14 @@ function pageHead(title, sub, ...actions) { return h('div', { class: 'pagehead' 
 // ---------------------------------------------------------------------------------------
 // Login
 // ---------------------------------------------------------------------------------------
+const LICON = {
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20c1.2-3.6 4-5.5 7.5-5.5s6.3 1.9 7.5 5.5"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
+  shield: '<path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6Z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
+};
+const svgIcon = paths => { const w = document.createElement('span'); w.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`; return w.firstChild; };
+const iwrap = (paths, input, after) => h('div', { class: 'iwrap' }, svgIcon(paths), input, after || null);
 function renderLogin(msg) {
   clearTimeout(S.poll);
   const u = h('input', { autocomplete: 'username', required: true }), p = h('input', { type: 'password', autocomplete: 'current-password', required: true });
@@ -357,13 +365,17 @@ function renderLogin(msg) {
     e.preventDefault();
     try { const r = await POST('/ui-api/login', { username: u.value, password: p.value }); S.me = r.user; S.csrf = r.csrf; S.defaultCountry = r.default_phone_country; renderShell(); router(); }
     catch (ex) { mount(err, h('div', { class: 'alert err' }, ex.message)); }
-  } }, h('h1', null, 'Sign in'), h('div', { class: 'muted' }, 'Use the account your administrator gave you.'), err, msg ? h('div', { class: 'alert info' }, msg) : null,
-    field('Username', u), field('Password', p), h('button', { class: 'primary', type: 'submit' }, 'Sign in'));
+  } }, h('h1', null, 'Welcome back'), h('div', { class: 'muted' }, 'Sign in with the account your administrator gave you.'), err, msg ? h('div', { class: 'alert info' }, msg) : null,
+    field('Username', iwrap(LICON.user, u)),
+    field('Password', iwrap(LICON.lock, p, h('button', { type: 'button', class: 'eye', 'aria-label': 'Show password', onclick: e => {
+      e.preventDefault(); const show = p.type === 'password'; p.type = show ? 'text' : 'password';
+      e.currentTarget.setAttribute('aria-label', show ? 'Hide password' : 'Show password'); e.currentTarget.classList.toggle('on', show); p.focus(); } }, svgIcon(LICON.eye)))),
+    h('button', { class: 'primary', type: 'submit' }, 'Sign in'));
   mount(document.getElementById('app'), h('div', { class: 'loginwrap' },
     h('div', { class: 'loginart' }, h('div', { class: 'brand' }, h('i'), 'Data Catalog'),
       h('h2', null, 'Every record, one lookup away.'),
       h('p', null, 'Browse your imported databases, build dashboards and find any mobile number or email across all of them.')),
-    h('div', { class: 'loginform' }, form)));
+    h('div', { class: 'loginform' }, form, h('div', { class: 'loginfoot' }, svgIcon(LICON.shield), 'Private network · access is logged'))));
   u.focus();
 }
 
