@@ -221,7 +221,7 @@ function renderShell() {
   const app = document.getElementById('app');
   jobIndEl = h('div', { class: 'jobind', title: 'Background jobs', onclick: toggleJobPop }, h('span', { class: 'dot' }), h('span', { class: 'jt' }, 'No active jobs'));
   const hdr = h('header', { class: 'hdr' },
-    h('a', { class: 'brand', href: '#/overview' }, h('i'), 'Data Catalog'),
+    h('a', { class: 'brand', href: '#/overview' }, h('i'), 'StuxNET'),
     h('nav', { 'aria-label': 'Main' }, NAV.filter(([k]) => (k !== 'api' && k !== 'settings') || S.me.role === 'admin').map(([k, l]) => h('a', { href: '#/' + k, 'data-k': k }, icon(k), l))),
     h('div', { class: 'sp' }), jobIndEl, userMenu());
   mainEl = h('main');
@@ -372,7 +372,7 @@ function renderLogin(msg) {
       e.currentTarget.setAttribute('aria-label', show ? 'Hide password' : 'Show password'); e.currentTarget.classList.toggle('on', show); p.focus(); } }, svgIcon(LICON.eye)))),
     h('button', { class: 'primary', type: 'submit' }, 'Sign in'));
   mount(document.getElementById('app'), h('div', { class: 'loginwrap' },
-    h('div', { class: 'loginart' }, h('div', { class: 'brand' }, h('i'), 'Data Catalog'),
+    h('div', { class: 'loginart' }, h('div', { class: 'brand' }, h('i'), 'StuxNET'),
       h('h2', null, 'Every record, one lookup away.'),
       h('p', null, 'Browse your imported databases, build dashboards and find any mobile number or email across all of them.')),
     h('div', { class: 'loginform' }, form, h('div', { class: 'loginfoot' }, svgIcon(LICON.shield), 'Private network · access is logged'))));
