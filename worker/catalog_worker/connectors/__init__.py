@@ -32,4 +32,7 @@ def for_connection(conn_row: dict) -> Connector:
     if t == "mongodb":
         from .mongo import MongoConnector
         return MongoConnector(cfg, secret)
+    if t == "clickhouse":
+        from .clickhouse import ClickHouseConnector
+        return ClickHouseConnector(cfg)
     raise ValueError(f"unknown connection type {t}")

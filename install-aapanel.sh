@@ -47,6 +47,8 @@ Usage: sudo $0 [options]
                          if Tailscale is up, 100.64.0.0/10). 127.0.0.1 is always allowed.
   --workers N            Background worker services (default 2)
   --admin-user NAME      Initial admin (default admin); --admin-password PASS (default: generated)
+  --ch-import DB[,DB]    Let the import wizard copy tables from these other ClickHouse databases
+                         (read-only), e.g. --ch-import hdd_import. Saved in .env (CH_IMPORT_DATABASES).
   --with-sample          Generate sample data and run an import + API search check
   --skip-verify          Skip the final health check
   --uninstall [--purge]  Remove services, vhost, firewall rules and the ClickHouse user.
@@ -63,6 +65,7 @@ while [[ $# -gt 0 ]]; do
     --workers) WORKERS="${2:?}"; shift ;;
     --admin-user) ADMIN_USER="${2:?}"; shift ;;
     --admin-password) ADMIN_PASSWORD="${2:?}"; shift ;;
+    --ch-import) CH_IMPORT="${2:?}"; shift ;;
     --with-sample) WITH_SAMPLE=1 ;;
     --skip-verify) SKIP_VERIFY=1 ;;
     --uninstall) UNINSTALL=1 ;;
@@ -331,6 +334,7 @@ env_set DATA_MIN_FREE_GB "$MIN_FREE"
 env_set PYTHON_BIN "$APP_DIR/venv/bin/python"
 env_set PHP_BIN "$APP_DIR/bin/php"
 [[ -x /www/server/mysql/bin/mysqld ]] && env_set MYSQL_BIN_DIR /www/server/mysql/bin
+[[ -n "${CH_IMPORT:-}" ]] && env_set CH_IMPORT_DATABASES "$CH_IMPORT"
 env_set APP_LOCAL_URL "http://127.0.0.1:$PORT/data-catalog"
 chown root:"$SVC_USER" "$APP_DIR/.env"; chmod 640 "$APP_DIR/.env"
 install -m 600 -o root -g root "$APP_DIR/.env" "$ENV_BACKUP"
@@ -357,6 +361,15 @@ ok "database $PG_DB (owner $PG_USER, no superuser rights)"
 step "ClickHouse: user and database '$CH_DB' (users.d file; no restart)"
 # =====================================================================================
 ch_hash=$(printf '%s' "$CH_PASSWORD" | sha256sum | cut -d' ' -f1)
+# Read-only access to other ClickHouse databases that the import wizard may copy from (CH_IMPORT_DATABASES in .env)
+ch_import_grants=""
+for d in $(env_get CH_IMPORT_DATABASES | tr ',' ' '); do
+  if [[ "$d" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && "$d" != "$CH_DB" && "$d" != system ]]; then
+    ch_import_grants+="                <query>GRANT SELECT, SHOW ON ${d}.*</query>"$'\n'
+  else
+    warn "ignoring CH_IMPORT_DATABASES entry '$d' (not a plain database name)"
+  fi
+done
 cat >"$CH_USERS_FILE.tmp" <<EOF
 <!-- Data Catalog portal: its own user, limited to its own database. Written by install-aapanel.sh. -->
 <clickhouse>
@@ -369,7 +382,7 @@ cat >"$CH_USERS_FILE.tmp" <<EOF
             <access_management>0</access_management>
             <grants>
                 <query>GRANT ALL ON ${CH_DB}.*</query>
-            </grants>
+${ch_import_grants}            </grants>
         </${CH_USER}>
     </users>
     <profiles>

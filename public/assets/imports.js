@@ -133,10 +133,12 @@ route(/^\/imports$/, (page, _m, params) => {
       navBtns(W.refs.length > 0);
     };
     const newConnection = () => {
-      const type = sel([['mysql', 'MySQL / MariaDB'], ['mongodb', 'MongoDB'], ['postgresql', 'PostgreSQL'], ['sqlserver', 'SQL Server']], 'mysql');
+      const type = sel([['mysql', 'MySQL / MariaDB'], ['mongodb', 'MongoDB'], ['postgresql', 'PostgreSQL'], ['sqlserver', 'SQL Server'], ['clickhouse', 'ClickHouse on this server (fast copy)']], 'mysql');
       const f = { name: h('input'), host: h('input', { value: '127.0.0.1' }), port: h('input', { placeholder: 'default' }), user: h('input'), password: h('input', { type: 'password' }), database: h('input', { placeholder: 'optional' }), socket: h('input', { placeholder: 'optional unix socket' }), uri: h('input', { placeholder: 'mongodb://user:pass@host:27017/?authSource=admin' }) };
       const fields = h('div', { class: 'form' });
-      const draw = () => mount(fields, field('Name', f.name), type.value === 'mongodb' ? [field('Connection URI (stored encrypted)', f.uri), field('Database (optional)', f.database)] :
+      const draw = () => mount(fields, field('Name', f.name), type.value === 'clickhouse' ? [field('Database', f.database, 'e.g. hdd_import. Leave empty to list every database the portal may read.'),
+          h('div', { class: 'alert info small' }, 'Tables already in this server\'s ClickHouse are copied inside ClickHouse, which handles hundreds of millions of rows in minutes. ',
+            'The portal can only read databases listed in CH_IMPORT_DATABASES in its .env file (then re-run the installer).')] : type.value === 'mongodb' ? [field('Connection URI (stored encrypted)', f.uri), field('Database (optional)', f.database)] :
         [h('div', { class: 'row' }, field('Host', f.host), field('Port', f.port)), field('User (use a read-only account)', f.user), field('Password (stored encrypted)', f.password), field('Database', f.database), type.value === 'mysql' ? field('Socket', f.socket) : null]);
       type.onchange = draw; draw();
       const d = drawer('New connection', h('div', { class: 'form' }, field('Type', type), fields), [h('button', { class: 'primary', onclick: async () => {

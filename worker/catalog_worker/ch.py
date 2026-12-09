@@ -39,6 +39,22 @@ def client():
     return c
 
 
+def bulk_client():
+    """Separate client for long INSERT ... SELECT copies: no read timeout, more threads (CH_BULK_THREADS)."""
+    c = getattr(_local, "bulk", None)
+    if c is None:
+        from urllib.parse import urlparse
+
+        u = urlparse(config.get("CH_URL", "http://127.0.0.1:8123"))
+        c = clickhouse_connect.get_client(
+            host=u.hostname, port=u.port or 8123, username=config.get("CH_USER", "default"),
+            password=config.get("CH_PASSWORD", "") or "", database=db(), secure=u.scheme == "https",
+            settings={"priority": 10, "send_progress_in_http_headers": 1, "http_headers_progress_interval_ms": 10000},
+            send_receive_timeout=24 * 3600, compress=False)
+        _local.bulk = c
+    return c
+
+
 def db() -> str:
     return config.get("CH_DATABASE", "catalog")
 

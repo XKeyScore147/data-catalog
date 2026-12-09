@@ -151,21 +151,26 @@ final class ImportController
         $p = self::editor($r);
         $in = $r->json();
         $type = (string)($in['type'] ?? '');
-        if (!in_array($type, ['mysql', 'mongodb', 'postgresql', 'sqlserver'], true)) {
+        if (!in_array($type, ['mysql', 'mongodb', 'postgresql', 'sqlserver', 'clickhouse'], true)) {
             throw new HttpException(422, 'Unsupported connection type');
+        }
+        if ($type === 'clickhouse' && isset($in['database']) && $in['database'] !== ''
+            && !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', (string)$in['database'])) {
+            throw new HttpException(422, 'ClickHouse database must be a plain name, e.g. hdd_import');
         }
         $name = trim((string)($in['name'] ?? ''));
         if ($name === '') {
             throw new HttpException(422, 'Connection name is required');
         }
         $cfg = [];
-        foreach (['host', 'port', 'user', 'database', 'socket'] as $k) {
+        foreach ($type === 'clickhouse' ? ['database'] : ['host', 'port', 'user', 'database', 'socket'] as $k) {
             if (isset($in[$k]) && $in[$k] !== '') {
                 $cfg[$k] = (string)$in[$k];
             }
         }
         // the password (or full MongoDB URI incl. credentials) is stored encrypted
-        $secret = $type === 'mongodb' ? (string)($in['uri'] ?? '') : (string)($in['password'] ?? '');
+        // ClickHouse sources use the portal's own ClickHouse account (read access via CH_IMPORT_DATABASES)
+        $secret = $type === 'mongodb' ? (string)($in['uri'] ?? '') : ($type === 'clickhouse' ? '' : (string)($in['password'] ?? ''));
         if ($type === 'mongodb' && !preg_match('#^mongodb(\+srv)?://#', $secret)) {
             throw new HttpException(422, 'MongoDB URI must start with mongodb:// or mongodb+srv://');
         }

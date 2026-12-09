@@ -16,11 +16,15 @@ Versioning
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import threading
+import time
+import uuid
 
 from .. import ch, config, db
 from ..connectors import Batch, for_connection, for_file
-from ..normalize import normalize
+from ..normalize import COUNTRIES, normalize
 from ..queue import Cancelled, JobContext
 from ..types import CastError, make_caster
 
@@ -199,6 +203,8 @@ def _ingest_file(ctx, f, tv, tdef, version_id, database_id, default_country, chu
         crow = db.one(conn, "SELECT * FROM connections WHERE id = %s", (f["connection_id"],))
         connector = for_connection(crow)
         src_label = path
+        if connector.kind == "clickhouse":
+            return _ingest_clickhouse(ctx, f, tv, tdef, version_id, database_id, default_country, connector)
     else:
         connector = for_file(path)
         src_label = os.path.basename(path)
@@ -266,6 +272,202 @@ def _ingest_file(ctx, f, tv, tdef, version_id, database_id, default_country, chu
                 os._exit(137)  # test hook: simulate a hard crash after a committed chunk
     finally:
         connector.close()
+    db.execute(conn, "UPDATE import_files SET status = 'done', bytes_done = size_bytes WHERE id = %s", (f["id"],))
+
+
+# ---------------------------------------------------------------------------------
+# 2b. ClickHouse source: copy and index inside ClickHouse (no rows through Python)
+# ---------------------------------------------------------------------------------
+# SQL twins of normalize.mobile / normalize.email. They MUST give the same results as the
+# Python versions; tests/clickhouse_normalize_test.py checks every normalization vector.
+_EMAIL_RE = (r"^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+             r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+
+
+def _sql_str(v: str) -> str:
+    return "'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _trim(x: str) -> str:   # Python str.strip(): all leading/trailing whitespace
+    return f"replaceRegexpAll(toString({x}), '^\\\\s+|\\\\s+$', '')"
+
+
+def _let(var: str, value: str, body: str) -> str:
+    """Bind value to var once (ClickHouse has no LET; a one-element arrayMap does the job)."""
+    return f"arrayMap({var} -> {body}, [{value}])[1]"
+
+
+def sql_email(x: str) -> str:
+    body = "if(length(e) <= 254 AND match(e, " + _sql_str(_EMAIL_RE) + "), e, NULL)"
+    inner = _let("e", "if(startsWith(l, 'mailto:'), substring(l, 8), l)", body)
+    return _let("l", f"lower({_trim(x)})", inner)
+
+
+def sql_mobile(x: str, country: str | None) -> str:
+    c = COUNTRIES.get((country or "").upper())
+    if not c:
+        local = "CAST(NULL AS Nullable(String))"
+    else:
+        cc, lens, trunk = c
+        inl = lambda e: "(" + " OR ".join(f"{e} = {L}" for L in lens) + ")"
+        parts = [f"{inl('length(d)')}, concat('{cc}', d)"]
+        if trunk:
+            parts.append(f"startsWith(d, '{trunk}') AND {inl(f'(length(d) - {len(trunk)})')}, concat('{cc}', substring(d, {len(trunk) + 1}))")
+        parts.append(f"startsWith(d, '{cc}') AND {inl(f'(length(d) - {len(cc)})')}, d")
+        local = "multiIf(" + ", ".join(parts) + ", NULL)"
+    intl = "if(length(d) BETWEEN 8 AND 15, d, NULL)"
+    on_d = f"if(p, {intl}, {local})"
+    on_p = _let("d", "if(NOT startsWith(t, '+') AND startsWith(d0, '00'), substring(d0, 3), d0)", on_d)
+    on_d0 = f"if(d0 = '', NULL, {_let('p', "startsWith(t, '+') OR startsWith(d0, '00')", on_p)})"
+    on_t = _let("d0", "replaceRegexpAll(t, '\\\\D+', '')", on_d0)
+    return "toNullable(" + _let("t", f"replaceRegexpOne({_trim(x)}, '(?i)\\\\s*(?:ext\\\\.?|x|#)\\\\s*\\\\d+$', '')", on_t) + ")"
+
+
+def _sql_cast(src: str, typ: str, srctype: str) -> str:
+    base = re.sub(r"^(Nullable|LowCardinality)\((.*)\)$", r"\2", re.sub(r"^LowCardinality\((.*)\)$", r"\1", srctype or "String"))
+    native_num = bool(re.match(r"^(U?Int\d+|Float\d+|Decimal.*)$", base))
+    s = f"toString({src})"
+    if typ == "String" or typ == "JSON":
+        return f"nullIf({s}, '')"
+    if typ == "Int64":
+        return f"toInt64OrNull({s})"
+    if typ == "Float64":
+        return f"toFloat64({src})" if native_num else f"toFloat64OrNull({s})"
+    if typ == "Decimal":
+        return f"toDecimal128OrNull({s}, 6)"
+    if typ == "Date":
+        return f"toDate32OrNull({s})" if base.startswith("Date") else f"toDate32(parseDateTime64BestEffortOrNull(nullIf({s}, ''), 3))"
+    if typ == "DateTime":
+        return f"parseDateTime64BestEffortOrNull(nullIf({s}, ''), 3)"
+    if typ == "Bool":
+        return (f"multiIf(lower({s}) IN ('1','true','yes','y','t'), true, lower({s}) IN ('0','false','no','n','f'), false, NULL)")
+    raise ValueError(f"unsupported type {typ}")
+
+
+def _run_ch(ctx, sql: str, label: str, total_rows: int | None, settings: dict, count_sql: str | None = None) -> None:
+    """Run one long INSERT ... SELECT in a thread; meanwhile report progress and honour cancel.
+
+    Progress = rows already written to the portal's own target (count_sql), so the portal's
+    ClickHouse account needs no access to system.processes (which shows every user's queries)."""
+    qid = f"dc-{ctx.id}-{uuid.uuid4().hex[:12]}"
+    err: list = []
+    cl = ch.bulk_client()
+
+    def work():
+        try:
+            cl.command(sql, settings={**settings, "query_id": qid})
+        except Exception as e:  # noqa: BLE001
+            err.append(e)
+
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+    mon = ch.client()
+    t0 = time.monotonic()
+    last_check = last_count = 0.0
+    try:
+        while th.is_alive():
+            th.join(2)
+            now = time.monotonic()
+            if count_sql and th.is_alive() and now - last_count > 10:
+                last_count = now
+                try:
+                    done = int(mon.command(count_sql) or 0)
+                    rate = done / max(now - t0, 1)
+                    eta = int((total_rows - done) / rate) if rate and total_rows and total_rows > done else None
+                    if label == "copying rows":     # drives the job's percentage (rows / total_rows)
+                        ctx.set_progress(phase=label, rows=done, total_rows=total_rows, eta_seconds=eta)
+                    else:
+                        ctx.set_progress(phase=f"{label}: {done:,} entries", eta_seconds=eta)
+                except Exception:  # noqa: BLE001  (progress is best-effort)
+                    pass
+            else:
+                ctx.set_progress(phase=label)
+            if now - last_check > 5:
+                last_check = now
+                ctx.check()
+    except BaseException:
+        try:
+            mon.command(f"KILL QUERY WHERE query_id = {_sql_str(qid)} SYNC")   # own queries only
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    if err:
+        raise err[0]
+
+
+def _ingest_clickhouse(ctx, f, tv, tdef, version_id, database_id, default_country, connector):
+    """Copy a table that is already in ClickHouse.
+
+    Steps (each is redone from scratch if interrupted, so a retry never duplicates rows):
+      copy   INSERT INTO t<table>_v<version> SELECT ... FROM source   (record id = part:offset)
+      index  one INSERT INTO lookup_index SELECT ... per search field, normalized in SQL
+    """
+    conn = ctx.conn
+    src = connector.fq(f["path"])
+    data_table = ch.table(tv["ch_table"])
+    lk = ch.table("lookup_index")
+    srctypes = connector.source_columns(f["path"])
+    columns = tv["columns"]
+    for c in columns:
+        if c.get("source") not in srctypes:
+            raise ValueError(f"column {c.get('source')!r} is not in {f['path']}")
+    total = connector.total(f["path"])["rows"]
+    bulk = {"max_threads": config.get_int("CH_BULK_THREADS", 8), "max_insert_threads": config.get_int("CH_BULK_THREADS", 8) // 2 or 1,
+            "max_execution_time": 0}
+    ctx.progress["total_rows"] = (ctx.progress.get("total_rows") or 0) + total
+    done = set((f["cursor"] or {}).get("steps") or [])
+    if f["status"] == "pending":
+        db.execute(conn, "UPDATE import_files SET status = 'running' WHERE id = %s", (f["id"],))
+    ctx.log(f"Copying {f['path']} ({total:,} rows) inside ClickHouse -> {tv['name']}")
+
+    def mark(step, rows=0):
+        done.add(step)
+        with db.tx(conn):
+            if step == "copy":
+                db.execute(conn, """INSERT INTO import_chunks (job_id, file_id, chunk_no, start_offset, end_offset, rows, rejected)
+                                    VALUES (%s, %s, 0, 0, %s, %s, 0) ON CONFLICT DO NOTHING""", (ctx.id, f["id"], rows, rows))
+            db.execute(conn, "UPDATE import_files SET cursor = %s, rows_committed = %s WHERE id = %s",
+                       (db.jsonb({"steps": sorted(done)}), rows if step == "copy" else f.get("_rows", 0), f["id"]))
+        ctx.save_checkpoint(last_chunk={"file_id": f["id"], "step": step})
+
+    t0 = time.monotonic()
+    if "copy" not in done:
+        ch.client().command(f"TRUNCATE TABLE IF EXISTS {data_table}")
+        cols = ", ".join(ch.ident(c["col"]) for c in columns)
+        exprs = ", ".join(_sql_cast(ch.ident(c["source"]), c["type"], srctypes[c["source"]]) for c in columns)
+        label = _sql_str(f["path"])
+        _run_ch(ctx, f"INSERT INTO {data_table} (`_rid`, `_src`, `_line`, {cols}) "
+                     f"SELECT concat(_part, ':', toString(_part_offset)), {label}, _part_offset, {exprs} FROM {src}",
+                "copying rows", total, bulk, count_sql=f"SELECT count() FROM {data_table}")
+        rows = int(ch.client().command(f"SELECT count() FROM {data_table}"))
+        f["_rows"] = rows
+        ctx.progress["rows"] = rows
+        mark("copy", rows)
+        ctx.log(f"Copied {rows:,} rows in {time.monotonic() - t0:,.0f}s")
+    else:
+        f["_rows"] = int(ch.client().command(f"SELECT count() FROM {data_table}"))
+    by_col = {c["col"]: c for c in columns}
+    for s in tdef.get("search", []):
+        step = f"index:{s['col']}:{s['id_type']}"
+        if step in done or s["col"] not in by_col:
+            continue
+        country = s.get("country") or default_country
+        col = ch.ident(s["col"])
+        norm = sql_email(col) if s["id_type"] == "email" else sql_mobile(col, country)
+        where = (f"table_id = {int(tv['table_id'])} AND version_id = {int(version_id)} "
+                 f"AND field = {_sql_str(s['col'])} AND id_type = {_sql_str(s['id_type'])}")
+        if int(ch.client().command(f"SELECT count() FROM {lk} WHERE {where}") or 0):
+            ch.client().command(f"DELETE FROM {lk} WHERE {where}")          # partial earlier attempt
+        t1 = time.monotonic()
+        _run_ch(ctx, f"INSERT INTO {lk} (id_type, norm_value, database_id, table_id, version_id, record_id, field, raw_value) "
+                     f"SELECT {_sql_str(s['id_type'])}, n, {_sql_str(database_id)}, {int(tv['table_id'])}, {int(version_id)}, "
+                     f"`_rid`, {_sql_str(s['col'])}, substring(toString({col}), 1, 200) "
+                     f"FROM (SELECT `_rid`, {col}, {norm} AS n FROM {data_table} WHERE {col} IS NOT NULL AND {col} != '') "
+                     f"WHERE n IS NOT NULL",
+                f"indexing {s['col']} ({s['id_type']})", f["_rows"], bulk, count_sql=f"SELECT count() FROM {lk} WHERE {where}")
+        n = int(ch.client().command(f"SELECT count() FROM {lk} WHERE {where}"))
+        mark(step)
+        ctx.log(f"Search index for {s['col']} ({s['id_type']}): {n:,} entries in {time.monotonic() - t1:,.0f}s")
     db.execute(conn, "UPDATE import_files SET status = 'done', bytes_done = size_bytes WHERE id = %s", (f["id"],))
 
 
@@ -348,7 +550,9 @@ def validate(ctx: JobContext, version_id: int) -> dict:
         actual = int(ch.client().command(f"SELECT count() FROM {ch.table(tv['ch_table'])}"))
         if actual != int(exp["rows"]):
             raise RuntimeError(f"Validation failed for {tv['name']}: ClickHouse has {actual} rows, checkpoints committed {exp['rows']}")
-        dup = int(ch.client().command(
+        from_ch = db.one(conn, """SELECT 1 FROM import_files f JOIN connections c ON c.id = f.connection_id
+                                  WHERE f.job_id = %s AND f.table_id = %s AND c.type = 'clickhouse' LIMIT 1""", (ctx.id, tv["table_id"]))
+        dup = 0 if from_ch else int(ch.client().command(
             f"SELECT count() - uniqExact(_rid) FROM {ch.table(tv['ch_table'])}"))
         if dup:
             raise RuntimeError(f"Validation failed for {tv['name']}: {dup} duplicate record ids")
