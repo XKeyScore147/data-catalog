@@ -132,6 +132,15 @@ def prepare(ctx: JobContext) -> None:
                            (version_id, tv["table_id"], tv["data_version_id"], tv["index_version_id"], tv["ch_table"],
                             db.jsonb(tv["columns"]), tv["row_count"], tv["rejected_count"]))
                 carried += 1
+        # A brand-new version owns its physical names. Anything already stored under them is a
+        # leftover (e.g. the catalog database was recreated while ClickHouse kept its tables):
+        # clear it now, before the first chunk, so it cannot mix with this import.
+        for table_id in imported_ids:
+            ch.client().command(f"DROP TABLE IF EXISTS {ch.table(f't{table_id}_v{version_id}')}")
+            where = f"table_id = {int(table_id)} AND version_id = {int(version_id)}"
+            if int(ch.client().command(f"SELECT count() FROM {ch.table('lookup_index')} WHERE {where}") or 0):
+                ch.client().command(f"DELETE FROM {ch.table('lookup_index')} WHERE {where}")
+                ctx.log(f"Removed leftover search entries for table {table_id}, version {version_id}", "warn")
         db.execute(conn, "UPDATE jobs SET checkpoint = checkpoint || %s WHERE id = %s",
                    (db.jsonb({"version_id": version_id, "phase": "prepared"}), ctx.id))
     ctx.checkpoint.update({"version_id": version_id, "phase": "prepared"})

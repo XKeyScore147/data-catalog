@@ -92,9 +92,12 @@ if [[ -n "$SMOKE_USER" ]]; then
     ok "signed in as $SMOKE_USER"
     ui() { curl -s -b "$JAR" -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' "$@"; }
     t0=$(date +%s.%N)
-    if [[ "$(ui "$BASE/ui-api/databases/db_sales_history" | jq -r '.database.status // empty')" == "" ]]; then
-      payload=$(jq -n --arg c "$SRC/contacts.csv" --arg i "$SRC/invoices.csv" '{
-        target: {mode: "create", database_id: "db_sales_history", name: "Sample Sales History", description: "Generated sample data (installer smoke test)", tags: ["sample"]},
+    info=$(ui "$BASE/ui-api/databases/db_sales_history")
+    # import when the sample is missing (create) or exists without a published version, e.g. a failed earlier try (refresh)
+    mode=create; [[ -n "$(jq -r '.database.status // empty' <<<"$info")" ]] && mode=refresh
+    if [[ $mode == create || -z "$(jq -r '.database.active_version_id // empty' <<<"$info")" ]]; then
+      payload=$(jq -n --arg c "$SRC/contacts.csv" --arg i "$SRC/invoices.csv" --arg mode "$mode" '{
+        target: {mode: $mode, database_id: "db_sales_history", name: "Sample Sales History", description: "Generated sample data (installer smoke test)", tags: ["sample"]},
         auto_publish: true,
         tables: [
           {name: "Contacts", kind: "csv", format: {delimiter: ";", encoding: "utf-8", has_header: true, quotechar: "\""},

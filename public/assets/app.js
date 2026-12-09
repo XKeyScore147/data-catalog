@@ -178,6 +178,8 @@ function lineChart(points, { onClick } = {}) {
     });
     svg.appendChild(g);
     svg.appendChild(s('path', { class: 'line', d: points.map((p, i) => (i ? 'L' : 'M') + sx(i) + ',' + sy(p.y)).join(' ') }));
+    // markers when there are few points (a single point draws no line at all); 8px, ringed by the surface
+    if (n <= 24) points.forEach((p, i) => svg.appendChild(s('circle', { cx: sx(i), cy: sy(p.y), r: 4, fill: '#0b7a75', stroke: '#fff', 'stroke-width': 2 })));
     const cross = s('line', { y1: padT, y2: H - padB, stroke: '#8e9b99', 'stroke-width': 1, style: 'display:none' });
     const dot = s('circle', { r: 4, fill: '#0b7a75', stroke: '#fff', 'stroke-width': 2, style: 'display:none' });
     svg.append(cross, dot);
@@ -291,7 +293,7 @@ function router() {
   if (currentCleanup) { try { currentCleanup(); } catch (e) {} currentCleanup = null; }
   for (const [re, fn] of routes) {
     const m = path.match(re);
-    if (m) { const page = h('div', { class: 'page' }); mount(mainEl, page); const r = fn(page, m.slice(1).map(decodeURIComponent), params); if (typeof r === 'function') currentCleanup = r; window.scrollTo(0, 0); return; }
+    if (m) { const page = h('div', { class: 'page' }); mount(mainEl, page); const r = fn(page, m.slice(1).map(x => x == null ? x : decodeURIComponent(x)), params); if (typeof r === 'function') currentCleanup = r; window.scrollTo(0, 0); return; }
   }
   mount(mainEl, h('div', { class: 'page' }, h('div', { class: 'empty' }, 'Page not found')));
 }

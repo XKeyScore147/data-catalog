@@ -326,7 +326,8 @@ body > #app > .login { margin: 12vh auto; background: var(--surface); border: 1p
   .hdr nav a.on::before { left: 8px; right: 8px; top: auto; bottom: -2px; width: auto; height: 3px; border-radius: 3px; }
   .hdr .navsep, .hdr .sp { display: none; }
   .hdr .jobind { margin-left: auto; padding: 6px 10px; }
-  .hdr .user { border: 0; margin: 0; padding: 0 4px; }
+  .hdr .user { border: 0; margin: 0; padding: 0 4px; order: 2; }
+  .hdr .user span + span { display: none; }
   .jobpop { left: 12px; right: 12px; width: auto; top: 110px; bottom: auto; }
   .g2, .g3, .ws { grid-template-columns: 1fr; }
   .side { position: static; max-height: none; }
