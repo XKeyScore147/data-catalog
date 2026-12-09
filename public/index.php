@@ -99,7 +99,7 @@ if (!$isApi) {
     // SPA shell for every UI route
     header('Content-Type: text/html; charset=utf-8');
     $base = htmlspecialchars(Config::basePath(), ENT_QUOTES);
-    $v = (string)@filemtime(__DIR__ . '/assets/app.js');
+    $v = (string)max(array_map(fn($f) => (int)@filemtime($f), glob(__DIR__ . '/assets/*.{js,css}', GLOB_BRACE) ?: [__FILE__]));
     echo str_replace(['{{BASE}}', '{{V}}'], [$base, $v], file_get_contents(dirname(__DIR__) . '/templates/shell.html'));
     exit;
 }

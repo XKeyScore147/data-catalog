@@ -8,13 +8,19 @@ const { h, sel, field, mount, clear, GET, POST, PUT, PATCH, qs, fmt, badge, toas
 // ---------------------------------------------------------------------------------------
 route(/^\/overview$/, page => {
   let timer;
+  // the portal's main job, first on the page: one box for a mobile number or an email
+  const q = h('input', { type: 'search', placeholder: 'Mobile number or email, e.g. +91 98765 43210', 'aria-label': 'Mobile number or email', autocomplete: 'off' });
+  const lookupBox = h('section', { class: 'lookup' }, h('h2', null, 'Look up a person'),
+    h('p', null, 'Searches every published database you have access to.'),
+    h('form', { onsubmit: e => { e.preventDefault(); const v = q.value.trim(); if (v) go(`/search?type=${v.includes('@') ? 'email' : 'mobile'}&value=${encodeURIComponent(v)}`); } },
+      q, h('button', { class: 'primary', type: 'submit' }, 'Search')),
+    h('div', { class: 'hint' }, 'Numbers without a country code use your default country. Emails are matched exactly, ignoring case.'));
   const load = async () => {
     try {
       const o = await GET('/ui-api/overview');
       const st = o.storage;
       const used = st.disk.used_bytes, total = st.disk.total_bytes;
-      mount(page,
-        pageHead('Overview', 'Catalog, storage and background work at a glance'),
+      mount(body,
         st.errors.map(e => h('div', { class: 'alert err' }, h('b', null, 'Storage: '), e.message, h('div', { class: 'small' }, 'Fix: ' + e.fix))),
         !o.services.clickhouse ? h('div', { class: 'alert err' }, 'ClickHouse is not reachable. Records, dashboards and search are unavailable. Check: sudo systemctl status clickhouse-server') : null,
         h('div', { class: 'grid g4' },
@@ -40,9 +46,11 @@ route(/^\/overview$/, page => {
               h('td', null, badge(e.status)), h('td', { class: 'num' }, fmt.n(e.row_count)), h('td', { class: 'num' }, fmt.bytes(e.size_bytes)), h('td', null, fmt.ago(e.created_at)),
               h('td', null, e.status === 'succeeded' ? h('a', { href: `${BASE}/ui-api/exports/${e.id}/download` }, 'Download') : null))))) : h('div', { class: 'muted' }, 'No exports yet.')),
         h('div', { class: 'small muted mt' }, 'Workers: ', o.services.workers.length ? o.services.workers.map(w => `${w.lease_owner} (${w.jobs} job(s), heartbeat ${fmt.ago(w.last_heartbeat)})`).join(', ') : 'idle or not running'));
-    } catch (e) { mount(page, errBox(e)); }
+    } catch (e) { mount(body, errBox(e)); }
     timer = setTimeout(load, 5000);
   };
+  const body = h('div');
+  mount(page, pageHead('Overview', 'Catalog, storage and background work at a glance'), lookupBox, body);
   load();
   return () => clearTimeout(timer);
 });

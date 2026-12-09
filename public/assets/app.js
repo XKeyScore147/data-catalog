@@ -178,8 +178,8 @@ function lineChart(points, { onClick } = {}) {
     });
     svg.appendChild(g);
     svg.appendChild(s('path', { class: 'line', d: points.map((p, i) => (i ? 'L' : 'M') + sx(i) + ',' + sy(p.y)).join(' ') }));
-    const cross = s('line', { y1: padT, y2: H - padB, stroke: '#94a3b8', 'stroke-width': 1, style: 'display:none' });
-    const dot = s('circle', { r: 4, fill: '#2563eb', stroke: '#fff', 'stroke-width': 2, style: 'display:none' });
+    const cross = s('line', { y1: padT, y2: H - padB, stroke: '#8e9b99', 'stroke-width': 1, style: 'display:none' });
+    const dot = s('circle', { r: 4, fill: '#0b7a75', stroke: '#fff', 'stroke-width': 2, style: 'display:none' });
     svg.append(cross, dot);
     const hit = s('rect', { x: padL, y: 0, width: Math.max(0, W - padL - padR), height: H, fill: 'transparent', style: onClick ? 'cursor:pointer' : '' });
     const idxAt = e => { const r = svg.getBoundingClientRect(); const x = e.clientX - r.left; return Math.max(0, Math.min(n - 1, Math.round((x - padL) / ((W - padL - padR) / Math.max(1, n - 1))))); };
@@ -203,6 +203,16 @@ function lineChart(points, { onClick } = {}) {
 // Shell: header, nav, job indicator, router
 // ---------------------------------------------------------------------------------------
 const NAV = [['overview', 'Overview'], ['databases', 'Databases'], ['imports', 'Imports'], ['search', 'Global Search'], ['jobs', 'Job Center'], ['api', 'API Access'], ['settings', 'Settings']];
+const ICON = {
+  overview: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+  databases: '<ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/>',
+  imports: '<path d="M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5"/><path d="M4 14.5v3.5a2.5 2.5 0 0 0 2.5 2.5h11a2.5 2.5 0 0 0 2.5-2.5v-3.5"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20.5 20.5"/>',
+  jobs: '<path d="M8.5 6.5h11M8.5 12h11M8.5 17.5h11"/><circle cx="4.5" cy="6.5" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="17.5" r="1"/>',
+  api: '<circle cx="8" cy="15.5" r="4"/><path d="m11 12.5 8.5-8.5M16.5 7l2.5 2.5M14 9.5l2 2"/>',
+  settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>',
+};
+const icon = k => { const w = document.createElement('span'); w.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k] || ''}</svg>`; return w.firstChild; };
 let mainEl, jobIndEl;
 
 function renderShell() {
@@ -210,9 +220,9 @@ function renderShell() {
   jobIndEl = h('div', { class: 'jobind', title: 'Background jobs', onclick: toggleJobPop }, h('span', { class: 'dot' }), h('span', { class: 'jt' }, 'No active jobs'));
   const hdr = h('header', { class: 'hdr' },
     h('a', { class: 'brand', href: '#/overview' }, h('i'), 'Data Catalog'),
-    h('nav', null, NAV.filter(([k]) => (k !== 'api' && k !== 'settings') || S.me.role === 'admin').map(([k, l]) => h('a', { href: '#/' + k, 'data-k': k }, l))),
+    h('nav', { 'aria-label': 'Main' }, NAV.filter(([k]) => (k !== 'api' && k !== 'settings') || S.me.role === 'admin').map(([k, l]) => h('a', { href: '#/' + k, 'data-k': k }, icon(k), l))),
     h('div', { class: 'sp' }), jobIndEl,
-    h('div', { class: 'user' }, `${S.me.name} · ${S.me.role}`, h('a', { href: '#', onclick: async e => { e.preventDefault(); await POST('/ui-api/logout'); location.hash = ''; location.reload(); } }, 'Sign out')));
+    h('div', { class: 'user' }, h('span', { style: { color: '#fff', fontWeight: 600 } }, S.me.name), h('span', null, S.me.role), h('a', { href: '#', onclick: async e => { e.preventDefault(); await POST('/ui-api/logout'); location.hash = ''; location.reload(); } }, 'Sign out')));
   mainEl = h('main');
   mount(app, hdr, mainEl);
   pollJobs();
@@ -300,9 +310,14 @@ function renderLogin(msg) {
     e.preventDefault();
     try { const r = await POST('/ui-api/login', { username: u.value, password: p.value }); S.me = r.user; S.csrf = r.csrf; S.defaultCountry = r.default_phone_country; renderShell(); router(); }
     catch (ex) { mount(err, h('div', { class: 'alert err' }, ex.message)); }
-  } }, h('h1', null, 'Data Catalog'), h('div', { class: 'muted' }, 'Sign in to the local portal'), err, msg ? h('div', { class: 'alert info' }, msg) : null,
+  } }, h('h1', null, 'Sign in'), h('div', { class: 'muted' }, 'Use the account your administrator gave you.'), err, msg ? h('div', { class: 'alert info' }, msg) : null,
     field('Username', u), field('Password', p), h('button', { class: 'primary', type: 'submit' }, 'Sign in'));
-  mount(document.getElementById('app'), form);
+  mount(document.getElementById('app'), h('div', { class: 'loginwrap' },
+    h('div', { class: 'loginart' }, h('div', { class: 'brand' }, h('i'), 'Data Catalog'),
+      h('div', { class: 'cards', 'aria-hidden': 'true' }, h('span'), h('span'), h('span')),
+      h('h2', null, 'Every record, one lookup away.'),
+      h('p', null, 'Browse your imported databases, build dashboards and find any mobile number or email across all of them.')),
+    h('div', { class: 'loginform' }, form)));
   u.focus();
 }
 
