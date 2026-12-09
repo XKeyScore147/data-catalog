@@ -225,8 +225,34 @@ function renderShell() {
     h('nav', { 'aria-label': 'Main' }, NAV.filter(([k]) => (k !== 'api' && k !== 'settings') || S.me.role === 'admin').map(([k, l]) => h('a', { href: '#/' + k, 'data-k': k }, icon(k), l))),
     h('div', { class: 'sp' }), jobIndEl, userMenu());
   mainEl = h('main');
-  mount(app, hdr, mainEl);
+  mount(app, hdr, mainEl, tabBar());
+  // list tables marked .cards turn into one card per row on phones: each cell needs its column name
+  new MutationObserver(() => mainEl.querySelectorAll('table.cards:not([data-labelled])').forEach(t => {
+    t.dataset.labelled = '1';
+    const names = [...t.querySelectorAll('thead th')].map(th => th.textContent.trim());
+    t.querySelectorAll('tbody tr').forEach(tr => [...tr.children].forEach((td, i) => { if (names[i]) td.dataset.label = names[i]; }));
+  })).observe(mainEl, { childList: true, subtree: true });
   pollJobs();
+}
+
+// phones: app-style tab bar at the bottom; the less used pages live under "More"
+const TABS = [['overview', 'Overview'], ['databases', 'Databases'], ['search', 'Search'], ['jobs', 'Jobs']];
+const MORE = ['imports', 'api', 'settings'];
+function tabBar() {
+  let sheet = null;
+  const closeSheet = () => { if (sheet) { sheet.remove(); sheet = null; } };
+  const more = h('button', { type: 'button', class: 'more', 'data-k': 'more', 'aria-label': 'More pages', onclick: () => {
+    if (sheet) return closeSheet();
+    const items = NAV.filter(([k]) => MORE.includes(k) && (k === 'imports' || S.me.role === 'admin'));
+    sheet = h('div', { class: 'sheetbg', onclick: e => { if (e.target === sheet) closeSheet(); } },
+      h('div', { class: 'sheet', role: 'menu' },
+        h('div', { class: 'who' }, h('span', { class: 'avatar' }, (S.me.name || '?').trim().charAt(0).toUpperCase()), h('div', null, h('b', null, S.me.name), h('div', { class: 'tiny muted' }, `Signed in as ${S.me.role}`))),
+        items.map(([k, l]) => h('a', { href: '#/' + k, onclick: closeSheet }, icon(k), l)),
+        h('a', { href: '#', class: 'out', onclick: async e => { e.preventDefault(); await POST('/ui-api/logout'); location.hash = ''; location.reload(); } }, 'Sign out')));
+    document.body.appendChild(sheet);
+  } }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), h('span', null, 'More'));
+  window.addEventListener('hashchange', closeSheet);
+  return h('nav', { class: 'tabbar', 'aria-label': 'Main' }, TABS.map(([k, l]) => h('a', { href: '#/' + k, 'data-k': k }, icon(k), h('span', null, l))), more);
 }
 
 function userMenu() {
@@ -305,7 +331,8 @@ function router() {
   const hash = location.hash.replace(/^#/, '') || '/overview';
   const [path, query] = hash.split('?');
   const params = Object.fromEntries(new URLSearchParams(query || ''));
-  document.querySelectorAll('.hdr nav a').forEach(a => a.classList.toggle('on', path.startsWith('/' + a.dataset.k) || (a.dataset.k === 'databases' && path.startsWith('/db/'))));
+  document.querySelectorAll('.hdr nav a, .tabbar [data-k]').forEach(a => a.classList.toggle('on', path.startsWith('/' + a.dataset.k) || (a.dataset.k === 'databases' && path.startsWith('/db/'))
+    || (a.dataset.k === 'more' && MORE.some(k => path.startsWith('/' + k)))));
   // on phones the menu scrolls sideways: keep the current page's tab in view
   const on = document.querySelector('.hdr nav a.on'); if (on && on.parentElement.scrollWidth > on.parentElement.clientWidth) on.scrollIntoView({ block: 'nearest', inline: 'center' });
   if (currentCleanup) { try { currentCleanup(); } catch (e) {} currentCleanup = null; }

@@ -69,7 +69,7 @@ route(/^\/overview$/, page => {
             o.failed_jobs.length ? h('table', { class: 'tbl' }, h('tbody', null, o.failed_jobs.map(j => h('tr', { class: 'click', onclick: () => go('/jobs/' + j.id) },
               h('td', null, `#${j.id} ${j.title || j.type}`, h('div', { class: 'tiny', style: { color: 'var(--red-700)' } }, (j.error || '').slice(0, 160))), h('td', { class: 'nowrap muted' }, fmt.ago(j.finished_at)))))) : h('div', { class: 'muted' }, 'No failures.'))),
         h('div', { class: 'card mt' }, h('h2', null, 'Recent exports'),
-          o.recent_exports.length ? h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Database', 'Format', 'Scope', 'Status', 'Rows', 'Size', 'Created', ''].map(x => h('th', null, x)))),
+          o.recent_exports.length ? h('table', { class: 'tbl cards' }, h('thead', null, h('tr', null, ['Database', 'Format', 'Scope', 'Status', 'Rows', 'Size', 'Created', ''].map(x => h('th', null, x)))),
             h('tbody', null, o.recent_exports.map(e => h('tr', null, h('td', null, h('a', { href: `#/db/${e.database_id}/exports` }, e.database_name)), h('td', null, e.format.toUpperCase()), h('td', null, e.scope),
               h('td', null, badge(e.status)), h('td', { class: 'num' }, fmt.n(e.row_count)), h('td', { class: 'num' }, fmt.bytes(e.size_bytes)), h('td', null, fmt.ago(e.created_at)),
               h('td', null, e.status === 'succeeded' ? h('a', { href: `${BASE}/ui-api/exports/${e.id}/download` }, 'Download') : null))))) : h('div', { class: 'muted' }, 'No exports yet.')),
@@ -101,7 +101,7 @@ route(/^\/databases$/, (page, _m, params) => {
         sel([['', 'Active'], 'ready', 'importing', 'empty', 'error', 'archived'], st.status, { onchange: e => { st.status = e.target.value; st.page = 1; load(); } }),
         h('span', { class: 'muted' }, `${fmt.n(r.total)} database(s)`));
       const pages = Math.max(1, Math.ceil(r.total / r.per_page));
-      mount(body, r.items.length ? h('div', { class: 'tblwrap' }, h('table', { class: 'tbl' },
+      mount(body, r.items.length ? h('div', { class: 'tblwrap' }, h('table', { class: 'tbl cards' },
         h('thead', null, h('tr', null, ['Name', 'Source', 'Tags', 'Status', 'Tables', 'Records', 'Search index', 'Last published import'].map(x => h('th', null, x)))),
         h('tbody', null, r.items.map(d => h('tr', { class: 'click', onclick: () => go(`/db/${d.id}`) },
           h('td', null, h('b', null, d.name), h('div', { class: 'tiny muted mono' }, d.id)),
@@ -243,7 +243,7 @@ route(/^\/jobs(?:\/(\d+))?$/, (page, [jid], params) => {
     try {
       const r = await GET('/ui-api/jobs' + qs({ ...st, per_page: 30 }));
       mount(body, h('div', { class: 'small muted mb' }, `Concurrency: at most ${r.queue.max_heavy} HDD-heavy job(s) run at once; ${r.queue.queued_heavy} queued. Lightweight jobs (analytics, cleanup, publish) are not limited.`),
-        h('div', { class: 'tblwrap' }, h('table', { class: 'tbl' },
+        h('div', { class: 'tblwrap' }, h('table', { class: 'tbl cards' },
           h('thead', null, h('tr', null, ['Job', 'Type', 'Database', 'Status', 'Progress', 'Rows', 'Rejected', 'Elapsed', 'Checkpoint', 'Created'].map(x => h('th', null, x)))),
           h('tbody', null, r.items.map(j => h('tr', { class: 'click', onclick: () => openJob(j.id) },
             h('td', null, `#${j.id} `, h('span', { class: 'small' }, j.title)), h('td', null, j.type), h('td', null, j.database_name || '—'),
@@ -329,7 +329,7 @@ route(/^\/api$/, page => {
   const loadKeys = async () => {
     try {
       const r = await GET('/ui-api/api-keys');
-      mount(keysEl, r.keys.length ? h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Name', 'Key', 'Databases', 'Rate limit', 'Requests 24h', 'Last used', 'Status', ''].map(x => h('th', null, x)))),
+      mount(keysEl, r.keys.length ? h('table', { class: 'tbl cards' }, h('thead', null, h('tr', null, ['Name', 'Key', 'Databases', 'Rate limit', 'Requests 24h', 'Last used', 'Status', ''].map(x => h('th', null, x)))),
         h('tbody', null, r.keys.map(k => h('tr', null, h('td', null, k.name, h('div', { class: 'tiny muted' }, 'by ' + (k.created_by || '—') + ' · ' + fmt.date(k.created_at))),
           h('td', { class: 'mono' }, k.key_prefix + '_…'), h('td', null, k.all_databases ? h('span', { class: 'badge warn' }, 'all databases') : k.databases.map(d => h('span', { class: 'tag' }, d))),
           h('td', null, `${k.rate_limit_per_minute}/min`), h('td', { class: 'num' }, fmt.n(k.requests_24h)), h('td', null, fmt.ago(k.last_used_at)),
@@ -344,7 +344,7 @@ route(/^\/api$/, page => {
       const r = await GET('/ui-api/api-logs');
       const s = r.stats_24h;
       mount(logsEl, h('div', { class: 'small muted mb' }, `Last 24h: ${fmt.n(s.n)} requests · avg ${fmt.n(s.avg_ms)} ms · p95 ${fmt.n(Math.round(s.p95_ms || 0))} ms · ${fmt.n(s.errors)} errors. Raw search values are never logged.`),
-        h('div', { class: 'tblwrap', style: { maxHeight: '360px' } }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Time', 'Caller', 'Request', 'Type', 'Scope', 'Database', 'Status', 'Results', 'ms'].map(x => h('th', null, x)))),
+        h('div', { class: 'tblwrap', style: { maxHeight: '360px' } }, h('table', { class: 'tbl cards' }, h('thead', null, h('tr', null, ['Time', 'Caller', 'Request', 'Type', 'Scope', 'Database', 'Status', 'Results', 'ms'].map(x => h('th', null, x)))),
           h('tbody', null, r.logs.map(l => h('tr', null, h('td', { class: 'nowrap' }, fmt.date(l.ts)), h('td', null, l.key_prefix ? h('span', { class: 'mono' }, l.key_prefix) : 'user ' + (l.username || '')),
             h('td', { class: 'mono' }, `${l.method} ${l.path}`), h('td', null, l.search_type || ''), h('td', null, l.scope || ''), h('td', null, l.database_id || ''),
             h('td', null, h('span', { class: 'badge ' + (l.status < 400 ? 'ok' : 'err'), title: l.error || '' }, l.status)), h('td', { class: 'num' }, fmt.n(l.result_count)), h('td', { class: 'num' }, l.duration_ms)))))));
@@ -465,7 +465,7 @@ route(/^\/settings$/, page => {
         themeCard(s.theme), whatsappCard(s.whatsapp),
         h('div', { class: 'card mt' }, h('div', { class: 'row mb' }, h('h2', { style: { margin: 0 } }, 'Users and roles'), h('div', { class: 'sp' }), h('button', { onclick: () => userForm(null, dbr.items) }, '+ Add user')),
           h('div', { class: 'small muted mb' }, 'Admins see every database and hidden columns. Analysts and viewers see only granted databases; viewers cannot import, edit or export.'),
-          h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['User', 'Role', 'Databases', 'Last login', 'Status', ''].map(x => h('th', null, x)))),
+          h('table', { class: 'tbl cards' }, h('thead', null, h('tr', null, ['User', 'Role', 'Databases', 'Last login', 'Status', ''].map(x => h('th', null, x)))),
             h('tbody', null, us.users.map(u => h('tr', null, h('td', null, u.username, h('div', { class: 'tiny muted' }, u.display_name)), h('td', null, u.role),
               h('td', null, u.role === 'admin' ? h('span', { class: 'muted' }, 'all') : u.databases.map(d => h('span', { class: 'tag' }, d.database_id + (d.can_export ? '' : ' (no export)')))),
               h('td', null, fmt.ago(u.last_login_at)), h('td', null, u.is_active ? h('span', { class: 'badge ok' }, 'active') : h('span', { class: 'badge' }, 'disabled')),
