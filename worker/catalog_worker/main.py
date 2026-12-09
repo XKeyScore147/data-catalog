@@ -21,7 +21,7 @@ import threading
 import time
 import traceback
 
-from . import config, db, queue, storage
+from . import config, db, queue, storage, notify
 
 log = logging.getLogger("worker")
 
@@ -34,6 +34,7 @@ HANDLERS = {
     "restore_dump": "catalog_worker.jobs.restore",
     "cleanup": "catalog_worker.jobs.cleanup",
     "publish": "catalog_worker.jobs.publish",
+    "purge_database": "catalog_worker.jobs.purge",
 }
 NON_RETRYABLE = (ValueError, PermissionError, FileNotFoundError, KeyError)
 
@@ -70,6 +71,8 @@ def run_job(conn, job: dict, worker_id: str, stop: threading.Event) -> None:
         ctx.progress["phase"] = "done"
         queue.finish(conn, job["id"], worker_id, "succeeded", result=result, progress=ctx.progress)
         ctx.log(f"Finished in {result['seconds']}s")
+        if job["type"] == "import":
+            notify.import_finished(ctx, "succeeded", result=result)
     except queue.Interrupted as e:
         log.warning("job %s interrupted: %s", job["id"], e)
         try:
@@ -102,6 +105,8 @@ def _final_failure(mod, ctx, job, worker_id, err):
         except Exception as e2:  # noqa: BLE001
             log.error("on_final_failure: %s", e2)
     queue.finish(ctx.conn, job["id"], worker_id, "failed", error=err[:2000], progress=ctx.progress)
+    if job["type"] == "import":
+        notify.import_finished(ctx, "failed", error=err)
 
 
 def _cancel(mod, ctx, worker_id, already_handled=False):

@@ -27,6 +27,7 @@ $r->add('GET', '/ui-api/overview', [A::class, 'overview']);
 $r->add('GET', '/ui-api/storage', [A::class, 'storage']);
 $r->add('GET', '/ui-api/settings', [A::class, 'settings']);
 $r->add('PUT', '/ui-api/settings', [A::class, 'saveSettings']);
+$r->add('POST', '/ui-api/settings/whatsapp/test', [A::class, 'whatsappTest']);
 $r->add('GET', '/ui-api/users', [A::class, 'users']);
 $r->add('POST', '/ui-api/users', [A::class, 'saveUser']);
 $r->add('PUT', '/ui-api/users/{id}', [A::class, 'saveUser']);
@@ -35,6 +36,7 @@ $r->add('GET', '/ui-api/databases', [DB::class, 'list']);
 $r->add('POST', '/ui-api/databases', [DB::class, 'create']);
 $r->add('GET', '/ui-api/databases/{id}', [DB::class, 'get']);
 $r->add('PATCH', '/ui-api/databases/{id}', [DB::class, 'update']);
+$r->add('DELETE', '/ui-api/databases/{id}', [DB::class, 'delete']);
 $r->add('GET', '/ui-api/databases/{id}/versions', [DB::class, 'versions']);
 $r->add('GET', '/ui-api/databases/{id}/versions/{vid}/rejects', [DB::class, 'rejects']);
 $r->add('POST', '/ui-api/databases/{id}/versions/{vid}/publish', [DB::class, 'publish']);
@@ -100,7 +102,10 @@ if (!$isApi) {
     header('Content-Type: text/html; charset=utf-8');
     $base = htmlspecialchars(Config::basePath(), ENT_QUOTES);
     $v = (string)max(array_map(fn($f) => (int)@filemtime($f), glob(__DIR__ . '/assets/*.{js,css}', GLOB_BRACE) ?: [__FILE__]));
-    echo str_replace(['{{BASE}}', '{{V}}'], [$base, $v], file_get_contents(dirname(__DIR__) . '/templates/shell.html'));
+    try { $theme = \DataCatalog\Theme::current(); } catch (\Throwable $e) { $theme = \DataCatalog\Theme::clean([]); }
+    echo str_replace(['{{BASE}}', '{{V}}', '{{THEME}}', '{{THEME_STYLE}}'],
+        [$base, $v, $theme['preset'], htmlspecialchars(\DataCatalog\Theme::style($theme), ENT_QUOTES)],
+        file_get_contents(dirname(__DIR__) . '/templates/shell.html'));
     exit;
 }
 

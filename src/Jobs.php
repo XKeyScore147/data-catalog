@@ -7,7 +7,7 @@ namespace DataCatalog;
 final class Jobs
 {
     public const HEAVY = ['import' => true, 'extract_archive' => true, 'reindex' => true, 'export' => true,
-        'restore_dump' => true, 'analytics_refresh' => false, 'cleanup' => false, 'publish' => false];
+        'restore_dump' => true, 'analytics_refresh' => false, 'cleanup' => false, 'publish' => false, 'purge_database' => false];
 
     public static function enqueue(string $type, array $payload, ?Principal $p, ?string $databaseId, string $title, int $priority = 100): int
     {

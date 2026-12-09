@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace DataCatalog\Controllers;
 
-use DataCatalog\{Auth, ClickHouse, Config, Db, HttpException, Request, Settings, Storage};
+use DataCatalog\{Auth, ClickHouse, Config, Crypto, Db, HttpException, Request, Settings, Storage, Worker};
 
 /** Login, session info, overview, settings, users. */
 final class AdminController
@@ -60,9 +60,21 @@ final class AdminController
             ' ORDER BY e.id DESC LIMIT 8',
             $params
         );
+        $recent = Db::all(
+            "SELECT d.id, d.name, d.status, d.source_type, d.updated_at, v.published_at,
+                    (SELECT coalesce(sum(tv.row_count),0) FROM table_versions tv WHERE tv.version_id = d.active_version_id) AS records,
+                    (SELECT j.id FROM jobs j WHERE j.database_id = d.id AND j.type = 'import' AND j.status IN ('queued','running') ORDER BY j.id DESC LIMIT 1) AS import_job
+               FROM catalog_databases d LEFT JOIN import_versions v ON v.id = d.active_version_id
+              WHERE d.status <> 'archived'" . ($ids === null ? '' : ' AND d.id = ANY(?::text[])') . '
+              ORDER BY greatest(d.updated_at, coalesce(v.published_at, d.updated_at)) DESC LIMIT 6',
+            $params
+        );
+        $searchable = (int)Db::value("SELECT count(*) FROM catalog_databases WHERE search_enabled AND active_version_id IS NOT NULL AND status <> 'archived'"
+            . ($ids === null ? '' : ' AND id = ANY(?::text[])'), $params);
         $storage = Storage::status();
         return [
-            'counts' => ['databases' => $dbCount, 'tables' => $tables, 'records' => $records],
+            'counts' => ['databases' => $dbCount, 'tables' => $tables, 'records' => $records, 'searchable' => $searchable],
+            'recent_databases' => $recent,
             'active_jobs' => array_map(fn($j) => \DataCatalog\Db::decode($j, 'progress'), $active),
             'failed_jobs' => $failed,
             'recent_exports' => $exports,
@@ -82,11 +94,68 @@ final class AdminController
     {
         $p = Auth::requireUser($r);
         Auth::requireRole($p, 'admin');
-        return ['settings' => Settings::all(), 'paths' => Config::paths(), 'storage' => Storage::status(),
+        $all = Settings::all();
+        $wa = (array)($all['whatsapp'] ?? []);
+        $wa['token_set'] = !empty($wa['token_enc']);
+        unset($wa['token_enc']);              // the token is write-only: never sent back to the browser
+        $all['whatsapp'] = $wa;
+        $all['theme'] = \DataCatalog\Theme::current();
+        return ['settings' => $all, 'paths' => Config::paths(), 'storage' => Storage::status(),
             'env' => ['WORKER_SLOTS' => Config::int('WORKER_SLOTS', 3), 'IMPORT_CHUNK_ROWS' => Config::int('IMPORT_CHUNK_ROWS', 50000),
                 'DATA_REQUIRE_MOUNT' => Config::bool('DATA_REQUIRE_MOUNT', true), 'DATA_DEVICE' => Config::get('DATA_DEVICE', ''),
                 'DATA_MIN_FREE_GB' => Config::int('DATA_MIN_FREE_GB', 50)],
             'countries' => array_keys(\DataCatalog\Normalizer::COUNTRIES)];
+    }
+
+    /** Validate WhatsApp Cloud API settings; the access token is encrypted and kept unless a new one is given. */
+    private static function cleanWhatsapp(array $in, array $old): array
+    {
+        $out = [
+            'enabled' => (bool)($in['enabled'] ?? false),
+            'phone_number_id' => preg_replace('/\D/', '', (string)($in['phone_number_id'] ?? '')),
+            'api_version' => preg_match('/^v\d{1,2}\.\d$/', (string)($in['api_version'] ?? '')) ? $in['api_version'] : 'v23.0',
+            'mode' => ($in['mode'] ?? 'template') === 'text' ? 'text' : 'template',
+            'template_name' => strtolower(preg_replace('/[^a-zA-Z0-9_]/', '', (string)($in['template_name'] ?? ''))),
+            'template_lang' => preg_match('/^[a-z]{2,3}(_[A-Z]{2})?$/', (string)($in['template_lang'] ?? '')) ? $in['template_lang'] : 'en',
+            'template_params' => max(0, min(5, (int)($in['template_params'] ?? 5))),
+            'on_success' => (bool)($in['on_success'] ?? true),
+            'on_failure' => (bool)($in['on_failure'] ?? true),
+            'recipients' => [],
+            'token_enc' => $old['token_enc'] ?? null,
+        ];
+        foreach ((array)($in['recipients'] ?? []) as $n) {
+            $d = preg_replace('/[\s\-()]/', '', (string)$n);
+            if ($d === '') {
+                continue;
+            }
+            if (!preg_match('/^\+?[1-9]\d{6,14}$/', $d)) {
+                throw new HttpException(422, "Recipient '$n' is not an international number like +919876543210");
+            }
+            $out['recipients'][] = '+' . ltrim($d, '+');
+        }
+        $out['recipients'] = array_values(array_unique(array_slice($out['recipients'], 0, 20)));
+        $token = trim((string)($in['token'] ?? ''));
+        if ($token !== '') {
+            $out['token_enc'] = Crypto::encrypt($token);
+        } elseif (!empty($in['clear_token'])) {
+            $out['token_enc'] = null;
+        }
+        if ($out['enabled']) {
+            $missing = array_filter(['phone number ID' => $out['phone_number_id'], 'access token' => $out['token_enc'], 'at least one recipient' => $out['recipients'],
+                'template name' => $out['mode'] === 'template' ? $out['template_name'] : 'n/a'], fn($v) => empty($v));
+            if ($missing) {
+                throw new HttpException(422, 'To turn on WhatsApp notifications, add: ' . implode(', ', array_keys($missing)));
+            }
+        }
+        return $out;
+    }
+
+    /** Send a test message to every configured recipient (uses the saved settings). */
+    public static function whatsappTest(Request $r): array
+    {
+        $p = Auth::requireUser($r);
+        Auth::requireRole($p, 'admin');
+        return Worker::cli('whatsapp_test', [], 90);
     }
 
     public static function saveSettings(Request $r): array
@@ -109,6 +178,12 @@ final class AdminController
         }
         if (isset($in['version_retention'])) {
             Settings::set('version_retention', max(1, min(10, (int)$in['version_retention'])));
+        }
+        if (isset($in['theme']) && is_array($in['theme'])) {
+            Settings::set('theme', \DataCatalog\Theme::clean($in['theme']));
+        }
+        if (isset($in['whatsapp']) && is_array($in['whatsapp'])) {
+            Settings::set('whatsapp', self::cleanWhatsapp($in['whatsapp'], (array)(Settings::get('whatsapp') ?: [])));
         }
         return self::settings($r);
     }

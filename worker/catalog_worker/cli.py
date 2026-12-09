@@ -98,6 +98,17 @@ def cmd_detect_dump(a: dict) -> dict:
     return dumps.detect(check_inside_roots(a["path"]))
 
 
+def cmd_whatsapp_test(a: dict) -> dict:
+    """Send a test notification to every configured recipient (Settings → WhatsApp)."""
+    from . import notify
+    conn = db.connect()
+    try:
+        text = "✅ Data Catalog test message: WhatsApp notifications are working."
+        return {"results": notify.send(conn, ["Test database", "completed", "1,234", "0", "5s"], text, force=True)}
+    finally:
+        conn.close()
+
+
 COMMANDS = {k[4:]: v for k, v in globals().items() if k.startswith("cmd_")}
 
 

@@ -6,32 +6,60 @@ const { h, sel, field, mount, clear, GET, POST, PUT, PATCH, qs, fmt, badge, toas
 // ---------------------------------------------------------------------------------------
 // Overview
 // ---------------------------------------------------------------------------------------
+const SVG = {
+  db: '<ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/>',
+  table: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M9.5 9.5v10"/>',
+  rows: '<path d="M5 6.5h14M5 12h14M5 17.5h9"/>',
+  disk: '<rect x="3.5" y="6" width="17" height="12" rx="2.5"/><circle cx="16.5" cy="12" r="1.3"/><path d="M7 12h5"/>',
+};
+const svgIcon = k => { const w = document.createElement('span'); w.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SVG[k]}</svg>`; return w.firstChild; };
+const stat = (k, icon, l, v, d, extra) => h('div', { class: 'card stat ' + k }, h('div', { class: 'ic' }, svgIcon(icon)), h('div', { class: 'l' }, l), h('div', { class: 'v' }, v), d ? h('div', { class: 'd' }, d) : null, extra || null);
+const initials = n => (n || '?').split(/[\s_\-]+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+const greeting = () => { const hr = new Date().getHours(); return hr < 5 ? 'Working late' : hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening'; };
+
 route(/^\/overview$/, page => {
   let timer;
   // the portal's main job, first on the page: one box for a mobile number or an email
-  const q = h('input', { type: 'search', placeholder: 'Mobile number or email, e.g. +91 98765 43210', 'aria-label': 'Mobile number or email', autocomplete: 'off' });
-  const lookupBox = h('section', { class: 'lookup' }, h('h2', null, 'Look up a person'),
-    h('p', null, 'Searches every published database you have access to.'),
-    h('form', { onsubmit: e => { e.preventDefault(); const v = q.value.trim(); if (v) go(`/search?type=${v.includes('@') ? 'email' : 'mobile'}&value=${encodeURIComponent(v)}`); } },
-      q, h('button', { class: 'primary', type: 'submit' }, 'Search')),
-    h('div', { class: 'hint' }, 'Numbers without a country code use your default country. Emails are matched exactly, ignoring case.'));
+  const q = h('input', { type: 'search', placeholder: '+91 98765 43210 or name@example.com', 'aria-label': 'Mobile number or email', autocomplete: 'off' });
+  const facts = h('div', { class: 'facts' });
+  const lookupBox = h('section', { class: 'lookup' },
+    h('div', null, h('h2', null, 'Look up a person'),
+      h('p', null, 'Search every published database at once by mobile number or email.'),
+      h('form', { onsubmit: e => { e.preventDefault(); const v = q.value.trim(); if (v) go(`/search?type=${v.includes('@') ? 'email' : 'mobile'}&value=${encodeURIComponent(v)}`); } },
+        q, h('button', { class: 'primary', type: 'submit' }, 'Search')),
+      h('div', { class: 'hint' }, 'Numbers without a country code use your default country. Emails match exactly, ignoring case.')),
+    facts);
+  const body = h('div');
   const load = async () => {
     try {
       const o = await GET('/ui-api/overview');
-      const st = o.storage;
-      const used = st.disk.used_bytes, total = st.disk.total_bytes;
+      const st = o.storage, used = st.disk.used_bytes, total = st.disk.total_bytes;
+      mount(facts, h('div', null, 'Searchable databases', h('b', null, fmt.n(o.counts.searchable))),
+        h('div', null, 'Records you can search', h('b', null, fmt.n(o.counts.records))),
+        h('div', null, 'Jobs running now', h('b', null, fmt.n(o.active_jobs.filter(j => j.status === 'running').length))));
+      const colors = ['var(--c1)', 'var(--c3)', 'var(--c2)', 'var(--c4)'];
+      const maxRec = Math.max(1, ...o.recent_databases.map(d => +d.records || 0));
       mount(body,
         st.errors.map(e => h('div', { class: 'alert err' }, h('b', null, 'Storage: '), e.message, h('div', { class: 'small' }, 'Fix: ' + e.fix))),
         !o.services.clickhouse ? h('div', { class: 'alert err' }, 'ClickHouse is not reachable. Records, dashboards and search are unavailable. Check: sudo systemctl status clickhouse-server') : null,
         h('div', { class: 'grid g4' },
-          stat('Databases', fmt.n(o.counts.databases), h('a', { href: '#/databases' }, 'Browse catalog')),
-          stat('Tables (published)', fmt.n(o.counts.tables)),
-          stat('Records (published)', fmt.n(o.counts.records)),
-          h('div', { class: 'card stat' }, h('div', { class: 'l' }, `HDD usage (${st.paths.root})`),
-            h('div', { class: 'v' }, total ? fmt.pct(used, total) : '—'),
-            h('div', { class: 'hbar' }, h('i', { style: { width: total ? (100 * used / total) + '%' : '0' } })),
-            h('div', { class: 'small muted' }, `${fmt.bytes(used)} used of ${fmt.bytes(total)} · ${fmt.bytes(st.disk.free_bytes)} free`,
-              st.mount_required ? (st.mounted ? ` · mounted from ${st.mount_source}` : ' · NOT MOUNTED') : ' · mount check disabled'))),
+          stat('k1', 'db', 'Databases', fmt.n(o.counts.databases), h('a', { href: '#/databases' }, 'Browse the catalog')),
+          stat('k2', 'table', 'Published tables', fmt.n(o.counts.tables), o.active_jobs.length ? `${o.active_jobs.length} job(s) in progress` : 'Nothing waiting'),
+          stat('k3', 'rows', 'Published records', fmt.n(o.counts.records), `${fmt.n(o.counts.searchable)} database(s) in search`),
+          stat('k4', 'disk', `Disk used (${st.paths.root})`, total ? fmt.pct(used, total) : '—', `${fmt.bytes(st.disk.free_bytes)} free`,
+            h('div', { class: 'hbar', title: `${fmt.bytes(used)} of ${fmt.bytes(total)}` }, h('i', { style: { width: total ? (100 * used / total) + '%' : '0' } })))),
+        h('div', { class: 'grid g2 mt' },
+          h('div', { class: 'card' }, h('div', { class: 'row mb' }, h('h2', { style: { margin: 0 } }, 'Recent databases'), h('div', { class: 'sp' }), h('a', { href: '#/databases' }, 'View all')),
+            o.recent_databases.length ? h('div', { class: 'dblist' }, o.recent_databases.map((d, i) => h('div', { class: 'di' },
+              h('div', { class: 'av', style: { background: colors[i % 4] } }, initials(d.name)),
+              h('div', { class: 'grow' }, h('a', { class: 'nm', href: `#/db/${encodeURIComponent(d.id)}` }, d.name),
+                h('div', { class: 'meta' }, d.import_job ? `Import running (job #${d.import_job})` : `${fmt.n(d.records)} records · ${d.published_at ? 'published ' + fmt.ago(d.published_at) : 'not published yet'}`)),
+              d.import_job ? h('span', { class: 'badge b-importing' }, 'importing') : badge(d.status === 'ready' ? 'published' : d.status))))
+              : h('div', { class: 'empty' }, 'No databases yet. ', h('a', { href: '#/imports' }, 'Import your first one'))),
+          h('div', { class: 'card' }, h('div', { class: 'row mb' }, h('h2', { style: { margin: 0 } }, 'Records by database'), h('div', { class: 'sp' }), h('a', { href: '#/databases' }, 'Databases')),
+            o.recent_databases.some(d => +d.records) ? h('div', { class: 'bars' }, [...o.recent_databases].sort((a, b) => b.records - a.records).filter(d => +d.records).map(d =>
+              h('div', { class: 'br', title: `${d.name}: ${fmt.n(d.records)} records` }, h('span', null, d.name), h('i', { style: { width: (100 * d.records / maxRec) + '%' } }), h('span', null, fmt.n(d.records)))))
+              : h('div', { class: 'empty' }, 'Counts appear here once a database is published.'))),
         h('div', { class: 'grid g2 mt' },
           h('div', { class: 'card' }, h('div', { class: 'row mb' }, h('h2', { style: { margin: 0 } }, 'Active imports & jobs'), h('div', { class: 'sp' }), h('a', { href: '#/jobs' }, 'Job Center')),
             o.active_jobs.length ? h('table', { class: 'tbl' }, h('tbody', null, o.active_jobs.map(j => h('tr', { class: 'click', onclick: () => go('/jobs/' + j.id) },
@@ -49,12 +77,10 @@ route(/^\/overview$/, page => {
     } catch (e) { mount(body, errBox(e)); }
     timer = setTimeout(load, 5000);
   };
-  const body = h('div');
-  mount(page, pageHead('Overview', 'Catalog, storage and background work at a glance'), lookupBox, body);
+  mount(page, pageHead(`${greeting()}, ${S.me.name}`, "Here's what's happening across your catalog."), lookupBox, body);
   load();
   return () => clearTimeout(timer);
 });
-const stat = (l, v, extra) => h('div', { class: 'card stat' }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, v), extra ? h('div', { class: 'small' }, extra) : null);
 
 // ---------------------------------------------------------------------------------------
 // Databases catalog
@@ -360,7 +386,7 @@ route(/^\/settings$/, page => {
       const country = sel(st.countries, s.default_phone_country), heavy = h('input', { type: 'number', min: 1, max: 16, value: s.worker_max_heavy_jobs, style: { width: '80px' } }),
         xlsx = h('input', { type: 'number', value: s.export_xlsx_max_rows, style: { width: '120px' } }), ret = h('input', { type: 'number', min: 1, max: 10, value: s.version_retention, style: { width: '80px' } });
       const stor = st.storage;
-      mount(page, pageHead('Settings', 'Storage, search defaults, worker limits, users and roles'),
+      mount(page, pageHead('Settings', 'Storage, search defaults, theme, WhatsApp notifications, users and roles'),
         h('div', { class: 'grid g2' },
           h('div', { class: 'card' }, h('h2', null, 'Storage paths'), stor.errors.map(e => h('div', { class: 'alert err' }, e.message, h('div', { class: 'small' }, 'Fix: ' + e.fix))),
             h('div', { class: 'kv' }, Object.entries(st.paths).map(([k, v]) => [h('div', null, k), h('div', { class: 'mono' }, v)]),
@@ -374,6 +400,7 @@ route(/^\/settings$/, page => {
             field('XLSX export row limit', xlsx), field('Versions retained per database (incl. published)', ret),
             h('div', { class: 'small muted' }, `Worker slots per process: ${st.env.WORKER_SLOTS} · rows per committed chunk: ${fmt.n(st.env.IMPORT_CHUNK_ROWS)} (.env)`),
             h('div', null, h('button', { class: 'primary', onclick: () => PUT('/ui-api/settings', { default_phone_country: country.value, worker_max_heavy_jobs: +heavy.value, export_xlsx_max_rows: +xlsx.value, version_retention: +ret.value }).then(() => toast('Settings saved')).catch(fail) }, 'Save')))),
+        themeCard(s.theme), whatsappCard(s.whatsapp),
         h('div', { class: 'card mt' }, h('div', { class: 'row mb' }, h('h2', { style: { margin: 0 } }, 'Users and roles'), h('div', { class: 'sp' }), h('button', { onclick: () => userForm(null, dbr.items) }, '+ Add user')),
           h('div', { class: 'small muted mb' }, 'Admins see every database and hidden columns. Analysts and viewers see only granted databases; viewers cannot import, edit or export.'),
           h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['User', 'Role', 'Databases', 'Last login', 'Status', ''].map(x => h('th', null, x)))),
@@ -383,6 +410,93 @@ route(/^\/settings$/, page => {
               h('td', null, h('button', { class: 'sm', onclick: () => userForm(u, dbr.items) }, 'Edit'))))))));
     } catch (e) { mount(page, errBox(e)); }
   };
+  // ---------------- theme ----------------
+  const themeCard = saved => {
+    const t = { preset: saved.preset, overrides: { ...saved.overrides } };
+    const presetBox = h('div', { class: 'themes' }), colorBox = h('div', { class: 'colors' });
+    const LABELS = { bar: 'Menu bar', bar2: 'Menu bar (gradient end)', accent: 'Buttons and links', hero1: 'Lookup box (start)', hero2: 'Lookup box (end)',
+      herobtn: 'Search button', c1: 'Tile colour 1', c2: 'Tile colour 2', c3: 'Tile colour 3', c4: 'Tile colour 4' };
+    const CSSVAR = { bar: '--bar1', bar2: '--bar2', accent: '--accent', hero1: '--hero1', hero2: '--hero2', herobtn: '--herobtn', c1: '--c1', c2: '--c2', c3: '--c3', c4: '--c4' };
+    const NAMES = { sunrise: 'Sunrise', ocean: 'Ocean', candy: 'Candy', fresh: 'Fresh' };
+    const ink = hex => { const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+      const l = .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; return 1.05 / (l + .05) >= (l + .05) / .05 ? '#ffffff' : '#1a1325'; };
+    const toHex = v => { const m = String(v).trim().match(/^#([0-9a-f]{6})$/i); if (m) return '#' + m[1].toLowerCase();
+      const c = document.createElement('canvas').getContext('2d'); c.fillStyle = v; return /^#[0-9a-f]{6}$/i.test(c.fillStyle) ? c.fillStyle : '#888888'; };
+    const apply = () => {   // live preview on this page; Save makes it permanent for everyone
+      const b = document.body; b.dataset.theme = t.preset; b.removeAttribute('style');
+      Object.entries(t.overrides).forEach(([k, v]) => b.style.setProperty(CSSVAR[k], v));
+      if (t.overrides.bar) { b.style.setProperty('--bartext', ink(t.overrides.bar)); b.style.setProperty('--barpill', ink(t.overrides.bar) === '#ffffff' ? 'rgba(255,255,255,.22)' : 'rgba(0,0,0,.07)'); if (!t.overrides.bar2) b.style.setProperty('--bar2', t.overrides.bar); }
+      if (t.overrides.hero1 || t.overrides.hero2) b.style.setProperty('--herom', 'color-mix(in srgb,var(--hero1),var(--hero2))');
+      if (t.overrides.herobtn) b.style.setProperty('--herobtntext', ink(t.overrides.herobtn));
+    };
+    const renderPresets = () => mount(presetBox, Object.keys(NAMES).map(p => {
+      return h('button', { type: 'button', 'data-sw': p, class: 'themecard' + (t.preset === p ? ' on' : ''), 'aria-pressed': String(t.preset === p), onclick: () => { t.preset = p; t.overrides = {}; apply(); renderPresets(); renderColors(); } },
+        h('div', { class: 'sw-bar' }), h('div', { class: 'sw-hero' }), h('div', { class: 'sw-dots' }, [1, 2, 3, 4].map(i => h('i', { style: { background: `var(--c${i})` } }))),
+        h('span', { class: 'nm' }, NAMES[p]));
+    }));
+    const renderColors = () => {
+      const cs = getComputedStyle(document.body);
+      mount(colorBox, Object.keys(LABELS).map(k => {
+        const inp = h('input', { type: 'color', value: toHex(t.overrides[k] || cs.getPropertyValue(CSSVAR[k])), 'aria-label': LABELS[k],
+          oninput: e => { t.overrides[k] = e.target.value; apply(); } });
+        return h('label', null, inp, LABELS[k]);
+      }));
+    };
+    const card = h('div', { class: 'card mt' }, h('div', { class: 'row mb' }, h('h2', { style: { margin: 0 } }, 'Theme'), h('div', { class: 'sp' }),
+        h('button', { type: 'button', onclick: () => { t.overrides = {}; apply(); renderColors(); } }, 'Reset colours'),
+        h('button', { class: 'primary', type: 'button', onclick: () => PUT('/ui-api/settings', { theme: t }).then(() => toast('Theme saved for everyone')).catch(fail) }, 'Save theme')),
+      h('div', { class: 'small muted mb' }, 'Pick a starting theme, then fine-tune any colour. Changes preview here straight away; Save applies them for every user, including the sign-in page.'),
+      presetBox, h('h3', { class: 'mt' }, 'Colours'), colorBox);
+    renderPresets(); renderColors();
+    return card;
+  };
+
+  // ---------------- WhatsApp ----------------
+  const whatsappCard = w => {
+    const on = h('input', { type: 'checkbox', checked: !!w.enabled });
+    const pnid = h('input', { value: w.phone_number_id || '', placeholder: 'e.g. 106540352242922', inputmode: 'numeric' });
+    const token = h('input', { type: 'password', autocomplete: 'new-password', placeholder: w.token_set ? 'Saved. Leave empty to keep it' : 'Permanent access token (system user)' });
+    const ver = h('input', { value: w.api_version || 'v23.0', style: { width: '100px' } });
+    const mode = sel([['template', 'Approved template (works any time)'], ['text', 'Plain text (only within 24 h of their last message)']], w.mode || 'template');
+    const tname = h('input', { value: w.template_name || '', placeholder: 'e.g. import_finished' });
+    const tlang = h('input', { value: w.template_lang || 'en', style: { width: '100px' }, placeholder: 'en / en_US' });
+    const tparams = sel([[0, 'none'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5']], w.template_params ?? 5);
+    const recips = h('textarea', { rows: 3, placeholder: '+919876543210\n+919812345678', style: { fontFamily: 'var(--font)', fontSize: '14px' } }, (w.recipients || []).join('\n'));
+    const okEv = h('input', { type: 'checkbox', checked: w.on_success !== false }), failEv = h('input', { type: 'checkbox', checked: w.on_failure !== false });
+    const result = h('div', { class: 'waresult' });
+    const tplBox = h('div', { class: 'form' }, h('div', { class: 'row' }, field('Template name', tname), field('Language code', tlang), field('Body variables used', tparams)),
+      h('div', { class: 'alert info small' }, h('b', null, 'Template body variables, in this order: '), '{{1}} database name, {{2}} result (completed / failed), {{3}} rows imported, {{4}} rows rejected, {{5}} time taken. ',
+        'Example body: "Import {{2}}: {{1}}. Rows imported: {{3}}, rejected: {{4}}, time: {{5}}." Create it in WhatsApp Manager → Message templates (category Utility) and wait for approval.'));
+    const syncMode = () => { tplBox.style.display = mode.value === 'template' ? '' : 'none'; };
+    mode.addEventListener('change', syncMode); syncMode();
+    const body = clear => ({ whatsapp: { enabled: on.checked, phone_number_id: pnid.value, token: token.value, clear_token: clear, api_version: ver.value, mode: mode.value,
+      template_name: tname.value, template_lang: tlang.value, template_params: +tparams.value, recipients: recips.value.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean),
+      on_success: okEv.checked, on_failure: failEv.checked } });
+    const save = async () => { await PUT('/ui-api/settings', body(false)); token.value = ''; token.placeholder = 'Saved. Leave empty to keep it'; toast('WhatsApp settings saved'); };
+    const test = async () => {
+      try {
+        await save();
+        mount(result, h('span', { class: 'muted' }, 'Sending…'));
+        const r = await POST('/ui-api/settings/whatsapp/test');
+        if (r.error) throw new Error(r.error);
+        mount(result, (r.results || []).map(x => h('div', { class: 'alert ' + (x.ok ? 'ok' : 'err') }, h('b', null, x.to + ': '), x.ok ? 'Sent. ' : 'Not sent. ', x.detail)));
+      } catch (e) { mount(result, h('div', { class: 'alert err' }, e.message)); }
+    };
+    return h('div', { class: 'card mt form' }, h('div', { class: 'row' }, h('h2', { style: { margin: 0 } }, 'WhatsApp notifications'), h('div', { class: 'sp' }),
+        h('label', { class: 'row' }, on, h('b', null, 'Send notifications'))),
+      h('div', { class: 'small muted' }, 'Get a WhatsApp message when an import finishes. Uses the WhatsApp Cloud API directly from this server (Meta for Developers → your app → WhatsApp → API setup).'),
+      h('div', { class: 'grid g2' }, field('Phone number ID', pnid, 'The ID of your business sender number, not the number itself'),
+        field('Access token', token, 'Stored encrypted on this server and never shown again')),
+      h('div', { class: 'row' }, field('Graph API version', ver), field('Message type', mode)),
+      tplBox,
+      field('Recipients', recips, 'International format, one per line (up to 20). Each person must have WhatsApp.'),
+      h('div', { class: 'row' }, h('span', { class: 'muted small' }, 'Notify when an import:'), h('label', { class: 'row' }, okEv, 'completes'), h('label', { class: 'row' }, failEv, 'fails')),
+      h('div', { class: 'row' }, h('button', { class: 'primary', type: 'button', onclick: () => save().catch(fail) }, 'Save'),
+        h('button', { type: 'button', onclick: test }, 'Save and send a test message'),
+        w.token_set ? h('button', { class: 'link', type: 'button', onclick: () => confirm('Remove the saved access token?') && PUT('/ui-api/settings', body(true)).then(() => { toast('Token removed'); load(); }).catch(fail) }, 'Remove saved token') : null),
+      result);
+  };
+
   const userForm = (u, dbs) => {
     const un = h('input', { value: u?.username || '', disabled: !!u }), dn = h('input', { value: u?.display_name || '' }), pw = h('input', { type: 'password', placeholder: u ? 'leave empty to keep' : 'min. 8 characters' });
     const role = sel(['viewer', 'analyst', 'admin'], u?.role || 'viewer'), active = h('input', { type: 'checkbox', checked: u ? u.is_active : true });

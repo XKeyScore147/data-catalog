@@ -228,6 +228,38 @@ final class DatabaseController
             'published_at' => $t['published_at'], 'physical' => $p->isAdmin() ? $t['ch_table'] : null], 'columns' => $cols];
     }
 
+    /**
+     * Delete a database (admins only). Body: {confirm: "<exact database name>"}.
+     * The catalog rows go at once, so it vanishes from lists, search and the API; a background job
+     * then drops its ClickHouse tables, search entries and export files.
+     */
+    public static function delete(Request $r): array
+    {
+        $p = Auth::requireUser($r);
+        Auth::requireRole($p, 'admin');
+        $db = Auth::requireDatabase($p, $r->params['id']);
+        $confirm = trim((string)($r->json()['confirm'] ?? ''));
+        if ($confirm !== $db['name']) {
+            throw new HttpException(422, 'Type the database name exactly to confirm the deletion');
+        }
+        $busy = Db::value("SELECT id FROM jobs WHERE database_id = ? AND status IN ('queued','running','cancelling') ORDER BY id LIMIT 1", [$db['id']]);
+        if ($busy) {
+            throw new HttpException(409, "Job #$busy is still working on this database. Wait for it to finish or cancel it in the Job Center, then delete.");
+        }
+        $payload = Db::tx(function () use ($db) {
+            $tables = array_map(fn($x) => $x['ch_table'], Db::all(
+                'SELECT DISTINCT tv.ch_table FROM table_versions tv JOIN import_versions v ON v.id = tv.version_id WHERE v.database_id = ?', [$db['id']]));
+            $tableIds = array_map(fn($x) => (int)$x['id'], Db::all('SELECT id FROM catalog_tables WHERE database_id = ?', [$db['id']]));
+            $files = array_values(array_filter(array_map(fn($x) => $x['file_path'], Db::all('SELECT file_path FROM exports WHERE database_id = ?', [$db['id']]))));
+            Db::query('UPDATE catalog_databases SET active_version_id = NULL WHERE id = ?', [$db['id']]);
+            Db::query('DELETE FROM table_versions WHERE version_id IN (SELECT id FROM import_versions WHERE database_id = ?)', [$db['id']]);
+            Db::query('DELETE FROM catalog_databases WHERE id = ?', [$db['id']]);
+            return ['database_id' => $db['id'], 'name' => $db['name'], 'ch_tables' => $tables, 'table_ids' => $tableIds, 'files' => $files];
+        });
+        $job = Jobs::enqueue('purge_database', $payload, $p, null, "Delete {$db['name']}: remove stored data");
+        return ['ok' => true, 'job_id' => $job];
+    }
+
     public static function updateColumn(Request $r): array
     {
         $p = Auth::requireUser($r);

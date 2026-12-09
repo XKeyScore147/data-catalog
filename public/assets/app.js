@@ -223,11 +223,25 @@ function renderShell() {
   const hdr = h('header', { class: 'hdr' },
     h('a', { class: 'brand', href: '#/overview' }, h('i'), 'Data Catalog'),
     h('nav', { 'aria-label': 'Main' }, NAV.filter(([k]) => (k !== 'api' && k !== 'settings') || S.me.role === 'admin').map(([k, l]) => h('a', { href: '#/' + k, 'data-k': k }, icon(k), l))),
-    h('div', { class: 'sp' }), jobIndEl,
-    h('div', { class: 'user' }, h('span', { style: { color: '#fff', fontWeight: 600 } }, S.me.name), h('span', null, S.me.role), h('a', { href: '#', onclick: async e => { e.preventDefault(); await POST('/ui-api/logout'); location.hash = ''; location.reload(); } }, 'Sign out')));
+    h('div', { class: 'sp' }), jobIndEl, userMenu());
   mainEl = h('main');
   mount(app, hdr, mainEl);
   pollJobs();
+}
+
+function userMenu() {
+  let menu = null;
+  const close = e => { if (menu && !wrap.contains(e.target)) { menu.remove(); menu = null; document.removeEventListener('click', close); } };
+  const btn = h('button', { class: 'avatar', type: 'button', title: S.me.name, 'aria-label': 'Account menu', 'aria-haspopup': 'true', onclick: () => {
+    if (menu) { menu.remove(); menu = null; return; }
+    menu = h('div', { class: 'usermenu', role: 'menu' }, h('div', { class: 'who' }, h('b', null, S.me.name), h('span', null, `Signed in as ${S.me.role}`)),
+      S.me.role === 'admin' ? h('a', { href: '#/settings', onclick: () => { menu.remove(); menu = null; } }, 'Settings and theme') : null,
+      h('a', { href: '#', onclick: async e => { e.preventDefault(); await POST('/ui-api/logout'); location.hash = ''; location.reload(); } }, 'Sign out'));
+    wrap.appendChild(menu);
+    setTimeout(() => document.addEventListener('click', close), 0);
+  } }, (S.me.name || '?').trim().charAt(0).toUpperCase());
+  const wrap = h('div', { class: 'user' }, btn);
+  return wrap;
 }
 
 let jobPop = null, lastActive = [];
@@ -316,7 +330,6 @@ function renderLogin(msg) {
     field('Username', u), field('Password', p), h('button', { class: 'primary', type: 'submit' }, 'Sign in'));
   mount(document.getElementById('app'), h('div', { class: 'loginwrap' },
     h('div', { class: 'loginart' }, h('div', { class: 'brand' }, h('i'), 'Data Catalog'),
-      h('div', { class: 'cards', 'aria-hidden': 'true' }, h('span'), h('span'), h('span')),
       h('h2', null, 'Every record, one lookup away.'),
       h('p', null, 'Browse your imported databases, build dashboards and find any mobile number or email across all of them.')),
     h('div', { class: 'loginform' }, form)));

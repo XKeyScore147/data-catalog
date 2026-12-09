@@ -1,7 +1,7 @@
 /* Database workspace: Dashboards, Records, Schema, Data Quality, Exports, Import History, Search Settings. */
 (() => {
 'use strict';
-const { h, sel, field, mount, clear, GET, POST, PUT, PATCH, DEL, qs, fmt, badge, kindBadge, toast, fail, errBox, drawer, barChart, lineChart, route, go, pageHead, progressBar, jobProgressText, S, BASE } = window.DC;
+const { h, sel, field, mount, clear, api, GET, POST, PUT, PATCH, DEL, qs, fmt, badge, kindBadge, toast, fail, errBox, drawer, barChart, lineChart, route, go, pageHead, progressBar, jobProgressText, S, BASE } = window.DC;
 
 const TABS = [['dashboards', 'Dashboards'], ['records', 'Records'], ['schema', 'Schema'], ['quality', 'Data Quality'], ['exports', 'Exports'], ['history', 'Import History'], ['search', 'Search Settings']];
 const OPS = {
@@ -57,9 +57,27 @@ function editDb(db) {
   const country = h('input', { value: db.phone_country || '', placeholder: 'e.g. IN (empty = global default)', style: { width: '120px' } });
   const search = h('input', { type: 'checkbox', checked: db.search_enabled }), archived = h('input', { type: 'checkbox', checked: db.status === 'archived' });
   const d = drawer('Edit database', h('div', { class: 'form' }, field('Name', name), field('Description', desc), field('Tags (comma separated)', tags), field('Phone country for local numbers', country),
-    h('label', { class: 'row' }, search, 'Enabled for Global Search and API'), h('label', { class: 'row' }, archived, 'Archived (hidden from catalog and search)')),
+    h('label', { class: 'row' }, search, 'Enabled for Global Search and API'), h('label', { class: 'row' }, archived, 'Archived (hidden from catalog and search)'),
+    S.me.role === 'admin' ? h('div', { class: 'dangerzone' }, h('h3', null, 'Delete this database'),
+      h('p', { class: 'small muted' }, 'Removes its tables, records, search entries, dashboards and exports. Your original source files are not touched. This cannot be undone.'),
+      h('button', { class: 'danger', type: 'button', onclick: () => { d.close(); deleteDb(db); } }, 'Delete database…')) : null),
     [h('button', { class: 'primary', onclick: () => PATCH(`/ui-api/databases/${db.id}`, { name: name.value, description: desc.value, tags: tags.value.split(',').map(s => s.trim()).filter(Boolean), phone_country: country.value || null, search_enabled: search.checked, archived: archived.checked })
       .then(() => { d.close(); toast('Saved'); window.dispatchEvent(new HashChangeEvent('hashchange')); }).catch(fail) }, 'Save')]);
+}
+
+function deleteDb(db) {
+  const inp = h('input', { placeholder: db.name, autocomplete: 'off', 'aria-label': 'Database name' });
+  const btn = h('button', { class: 'danger solid', disabled: true, onclick: () => {
+    btn.disabled = true;
+    api('DELETE', `/ui-api/databases/${encodeURIComponent(db.id)}`, { confirm: inp.value.trim() })
+      .then(r => { d.close(); toast(`Deleted ${db.name}. Its stored data is being removed in the background (job #${r.job_id}).`); go('/databases'); })
+      .catch(e => { btn.disabled = false; fail(e); });
+  } }, 'Delete permanently');
+  inp.addEventListener('input', () => { btn.disabled = inp.value.trim() !== db.name; });
+  const d = drawer('Delete ' + db.name, h('div', { class: 'form' },
+    h('div', { class: 'alert err' }, h('b', null, 'This permanently deletes the database. '), 'All its tables, records, search entries, dashboards, saved views and exports are removed. Source files in the incoming folder stay where they are.'),
+    field(`Type ${db.name} to confirm`, inp)), [h('button', { onclick: () => d.close() }, 'Cancel'), btn]);
+  inp.focus();
 }
 
 // =======================================================================================
