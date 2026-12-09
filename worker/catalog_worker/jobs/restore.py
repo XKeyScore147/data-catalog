@@ -11,7 +11,9 @@ SQL Server instance (see README).
 from __future__ import annotations
 
 import glob
+import gzip
 import os
+import re
 import shutil
 import signal
 import socket
@@ -19,6 +21,7 @@ import subprocess
 import time
 
 from .. import config, db
+from ..queue import Cancelled, Interrupted
 
 
 def _run_as() -> list[str]:
@@ -46,6 +49,65 @@ def _pg_bin(name):
     return found[-1] if found else (shutil.which(name) or name)
 
 
+def _space_check(ctx, path, base):
+    """Fail early instead of filling the disk hours into a restore."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as fh:
+        gz = fh.read(2) == b"\x1f\x8b"
+    need = int(size * (6 if gz else 1.6))      # restored tables + indexes are usually 1-1.5x a plain dump
+    free = shutil.disk_usage(base).free
+    ctx.log(f"Dump is {size / 1e9:,.1f} GB{' (gzip)' if gz else ''}; {free / 1e9:,.0f} GB free in staging; "
+            f"about {need / 1e9:,.0f} GB may be needed")
+    if free < need:
+        raise RuntimeError(f"Not enough free space in {base}: {free / 1e9:,.0f} GB free, about {need / 1e9:,.0f} GB needed "
+                           "to restore this dump. Free up space on the data disk and retry.")
+
+
+def _feed(ctx, path, args, err_path, ignore_exit=False):
+    """Stream the dump (gzip or plain) into a client's stdin with byte progress and cancellation checks.
+
+    Progress counts bytes of the file on disk, so it is accurate for gzip dumps too."""
+    total = os.path.getsize(path)
+    raw = open(path, "rb", buffering=0)
+    src = gzip.GzipFile(fileobj=raw) if raw.read(2) == b"\x1f\x8b" else raw
+    raw.seek(0)
+    with open(err_path, "wb") as err:
+        proc = subprocess.Popen(_run_as() + args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err)
+        t0 = last_check = time.monotonic()
+        try:
+            while True:
+                chunk = src.read(4 << 20)
+                if not chunk:
+                    break
+                try:
+                    proc.stdin.write(chunk)
+                except BrokenPipeError:
+                    break                                   # client exited; its stderr says why
+                now = time.monotonic()
+                done = raw.tell()
+                rate = done / max(now - t0, 1)
+                ctx.set_progress(phase="restoring dump", bytes=done, total_bytes=total,
+                                 rate_mb_s=round(rate / 1e6, 1), eta_seconds=int((total - done) / rate) if rate else None)
+                if now - last_check > 5:
+                    last_check = now
+                    ctx.check()                             # cancel / worker shutdown
+            proc.stdin.close()
+            rc = proc.wait()
+        except (Cancelled, Interrupted):
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            raw.close()
+    tail = open(err_path, "rb").read()[-200_000:].decode("utf-8", "replace")
+    errs = [l for l in tail.splitlines() if "ERROR" in l]
+    if errs:
+        ctx.log(f"{len(errs)}+ statement error(s) during restore (skipped, see {err_path}); first: {errs[0][:300]}", "warn")
+    if rc != 0 and not ignore_exit:
+        raise RuntimeError(f"{os.path.basename(args[0])} exited with code {rc}: {tail[-1500:]}")
+    ctx.set_progress(force=True, phase="restore finished", bytes=total, total_bytes=total)
+
+
 def run(ctx) -> dict:
     p = ctx.payload
     path, engine = p["path"], p["engine"]
@@ -55,6 +117,10 @@ def run(ctx) -> dict:
     if u and os.geteuid() == 0:
         shutil.chown(base, user=u)
     ctx.set_progress(force=True, phase=f"restoring {engine} dump", bytes=0, total_bytes=None)
+    if engine in ("postgresql", "mysql") and os.path.isfile(path) and not ctx.checkpoint.get("restored"):
+        _space_check(ctx, path, base)
+        if (ctx.job.get("attempts") or 1) > 1:
+            ctx.log("Restore was interrupted; starting it again from the beginning", "warn")
     if engine == "postgresql":
         cfg = _restore_pg(ctx, path, base, p.get("format"))
         ctype = "postgresql"
@@ -90,7 +156,9 @@ def _restore_pg(ctx, path, base, fmt):
     st = subprocess.run(_run_as() + [_pg_bin("pg_ctl"), "-D", data, "status"], capture_output=True)
     if st.returncode != 0:
         _sh(ctx, [_pg_bin("pg_ctl"), "-D", data, "-l", os.path.join(base, "pg.log"), "-w", "start",
-                  "-o", f"-p {port} -k {sock} -c listen_addresses='' -c fsync=off -c full_page_writes=off"])
+                  "-o", f"-p {port} -k {sock} -c listen_addresses='' -c fsync=off -c full_page_writes=off "
+                  "-c synchronous_commit=off -c max_wal_size=16GB -c checkpoint_timeout=30min "
+                  "-c shared_buffers=2GB -c maintenance_work_mem=2GB"])
     common = ["-h", sock, "-p", str(port), "-U", "restore"]
     if not ctx.checkpoint.get("restored"):
         subprocess.run(_run_as() + [_pg_bin("dropdb"), *common, "--if-exists", "restore"], capture_output=True)
@@ -101,14 +169,8 @@ def _restore_pg(ctx, path, base, fmt):
         if head == b"PGDMP":
             _sh(ctx, [_pg_bin("pg_restore"), *common, "-d", "restore", "--no-owner", "--no-privileges", "-j", "2", path])
         else:
-            cat = ["zcat", path] if head[:2] == b"\x1f\x8b" else ["cat", path]
-            c1 = subprocess.Popen(cat, stdout=subprocess.PIPE)
-            r = subprocess.run(_run_as() + [_pg_bin("psql"), *common, "-d", "restore", "-q", "-v", "ON_ERROR_STOP=0"],
-                               stdin=c1.stdout, capture_output=True, text=True)
-            c1.wait()
-            errs = [l for l in r.stderr.splitlines() if "ERROR" in l]
-            if errs:
-                ctx.log(f"{len(errs)} statement error(s) during restore, first: {errs[0][:300]}", "warn")
+            _feed(ctx, path, [_pg_bin("psql"), *common, "-d", "restore", "-q", "-v", "ON_ERROR_STOP=0"],
+                  os.path.join(base, "restore-errors.log"))
         ctx.save_checkpoint(restored=True)
     return {"host": sock, "port": port, "user": "restore", "database": "restore", "data_dir": data}
 
@@ -153,9 +215,15 @@ def _restore_mysql(ctx, path, base):
     if not os.path.exists(sock):
         args = [daemon, "--no-defaults", *basedir, f"--datadir={data}", f"--socket={sock}", "--skip-networking",
                 f"--pid-file={os.path.join(base, 'mysql.pid')}", f"--log-error={os.path.join(base, 'mysql.err')}",
-                "--innodb-flush-log-at-trx-commit=0"]
+                "--innodb-flush-log-at-trx-commit=0", "--skip-log-bin", "--innodb-doublewrite=0",
+                f"--innodb-buffer-pool-size={config.get('STAGING_MYSQL_BUFFER_POOL') or '8G'}", "--max-allowed-packet=1G"]
+        m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
         if is_mysql:
             args += ["--mysqlx=OFF", f"--secure-file-priv={base}"]
+        if is_mysql and m and tuple(map(int, m.groups())) >= (8, 0, 30):
+            args.append("--innodb-redo-log-capacity=8G")
+        else:
+            args.append("--innodb-log-file-size=2G")
         if user:
             args.append(f"--user={user}")
             shutil.chown(base, user=user)
@@ -169,14 +237,9 @@ def _restore_mysql(ctx, path, base):
     client = _mysql_tool("mariadb", "mysql")
     if not ctx.checkpoint.get("restored"):
         ctx.log("Restoring dump into staging MySQL/MariaDB")
-        with open(path, "rb") as fh:
-            gz = fh.read(2) == b"\x1f\x8b"
-        c1 = subprocess.Popen(["zcat" if gz else "cat", path], stdout=subprocess.PIPE)
-        r = subprocess.run([client, "--no-defaults", "-S", sock, "-uroot", "--max-allowed-packet=1G"],
-                           stdin=c1.stdout, capture_output=True, text=True)
-        c1.wait()
-        if r.returncode != 0:
-            raise RuntimeError(f"mysql restore failed: {r.stderr[-1500:]}")
+        # --force: one bad statement (e.g. GTID or DEFINER lines) must not abort a many-hour restore
+        _feed(ctx, path, [client, "--no-defaults", "-S", sock, "-uroot", "--max-allowed-packet=1G", "--force"],
+              os.path.join(base, "restore-errors.log"))
         ctx.save_checkpoint(restored=True)
     return {"socket": sock, "user": "root", "data_dir": data}
 

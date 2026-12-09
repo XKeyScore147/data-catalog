@@ -286,6 +286,8 @@ function jobProgressText(j) {
   if (p.phase) parts.push(p.phase);
   if (p.rows != null) parts.push(`${fmt.n(p.rows)} rows` + (p.total_rows ? ` / ${fmt.n(p.total_rows)}` : ''));
   if (p.bytes != null && p.total_bytes) parts.push(`${fmt.bytes(p.bytes)} / ${fmt.bytes(p.total_bytes)}`);
+  if (p.rate_mb_s && j.status === 'running') parts.push(`${p.rate_mb_s} MB/s`);
+  if (p.eta_seconds && j.status === 'running') parts.push(`about ${fmt.dur(p.eta_seconds)} left`);
   if (p.rejected) parts.push(`${fmt.n(p.rejected)} rejected`);
   if (p.files_total) parts.push(`file ${Math.min(p.files_total, (p.files_done || 0) + (j.status === 'running' ? 1 : 0))}/${p.files_total}`);
   if (j.percent != null && j.status === 'running') parts.push(j.percent + '%');
