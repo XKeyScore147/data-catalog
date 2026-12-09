@@ -127,12 +127,12 @@ route(/^\/databases$/, (page, _m, params) => {
 // ---------------------------------------------------------------------------------------
 route(/^\/search$/, (page, _m, params) => {
   let type = params.type || 'mobile';
-  const value = h('input', { placeholder: '+919876543210', value: params.value || '', style: { width: '280px' } });
+  const value = h('input', { placeholder: '+919876543210', value: params.value || '', class: 'grow', inputmode: 'tel', autocomplete: 'off' });
   const scopeSel = sel([['all', 'All enabled databases']], 'all');
   const country = sel([['', 'Default country'], 'IN', 'US', 'GB', 'AE', 'SA', 'SG', 'AU', 'DE', 'FR', 'PK', 'BD', 'NP', 'LK', 'ID', 'BR', 'ZA', 'NG', 'CA'], '');
   const out = h('div');
   const typeSeg = h('div', { class: 'seg' });
-  const renderSeg = () => mount(typeSeg, ['mobile', 'email'].map(t => h('button', { class: t === type ? 'on' : '', type: 'button', onclick: () => { type = t; value.placeholder = t === 'mobile' ? '+919876543210' : 'orders@example.com'; renderSeg(); } }, t === 'mobile' ? 'Mobile' : 'Email')));
+  const renderSeg = () => mount(typeSeg, ['mobile', 'email'].map(t => h('button', { class: t === type ? 'on' : '', type: 'button', onclick: () => { type = t; value.inputMode = t === 'mobile' ? 'tel' : 'email'; value.placeholder = t === 'mobile' ? '+919876543210' : 'orders@example.com'; renderSeg(); } }, t === 'mobile' ? 'Mobile' : 'Email')));
   renderSeg();
   GET('/ui-api/search/databases').then(r => {
     mount(scopeSel, h('option', { value: 'all' }, `All enabled databases (${r.databases.length})`), r.databases.map(d => h('option', { value: d.database_id, selected: params.database_id === d.database_id }, `${d.name} — ${d.identifier_types.join(', ')}`)));
@@ -148,18 +148,72 @@ route(/^\/search$/, (page, _m, params) => {
       renderResults(r);
     } catch (e) { mount(out, errBox(e)); }
   };
+  // ---- result rendering: one card per distinct record, a summary of every value seen across them
+  const isId = c => /^_?id$|_id$|^_?rid$|^uuid$/i.test(c);
+  const ORDER = [/^(full_?)?name$|^first_?name|^last_?name/i, /^f(ather)?_?name$|father|husband|^guardian/i, /address|addr/i, /pin|postal|zip/i,
+    /circle|city|district|state|region|operator/i, /e-?mail/i, /mobile|phone|alt|msisdn|contact/i];
+  const rank = c => { const i = ORDER.findIndex(re => re.test(c)); return i < 0 ? 99 : i; };
+  const empty = v => v == null || v === '' || (Array.isArray(v) && !v.length);
+  const show = v => typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v);
+  const titleOf = rec => { const k = Object.keys(rec).filter(c => rank(c) === 0 && !empty(rec[c]))[0]; return k ? show(rec[k]) : null; };
+  // navigator.clipboard needs https; the portal is usually reached over plain http (LAN / Tailscale), so fall back to a hidden textarea
+  const copyText = async (txt, label) => {
+    try { await navigator.clipboard.writeText(txt); }
+    catch (e) { const ta = h('textarea', { style: { position: 'fixed', opacity: '0' } }); ta.value = txt; document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); if (!ok) { toast('Copy failed: select the text instead', true); return; } }
+    toast(label + ' copied');
+  };
+  const glance = recs => {
+    const cols = {};
+    recs.forEach(({ rec, n }) => Object.entries(rec).forEach(([c, v]) => { if (isId(c) || empty(v)) return; const m = (cols[c] ??= new Map()); const k = show(v); m.set(k, (m.get(k) || 0) + n); }));
+    const names = Object.keys(cols).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    if (!names.length) return null;
+    return h('div', { class: 'card glance mb' }, h('h2', null, 'Everything on file for this ' + (type === 'mobile' ? 'number' : 'address')),
+      h('div', { class: 'gl' }, names.map(c => {
+        const vals = [...cols[c].entries()].sort((a, b) => b[1] - a[1]);
+        return h('div', { class: 'glr' }, h('div', { class: 'gk' }, c, vals.length > 1 ? h('span', { class: 'gn' }, vals.length) : null),
+          h('div', { class: 'gv' }, vals.slice(0, 8).map(([v, n]) => h('span', { class: 'gchip', title: `${n} record(s)` }, v, n > 1 ? h('b', null, '×' + n) : null)),
+            vals.length > 8 ? h('span', { class: 'muted tiny' }, `+${vals.length - 8} more`) : null));
+      })));
+  };
+  const recCard = (x, n) => {
+    const rec = x.record;
+    const t = rec && titleOf(rec);
+    const head = h('div', { class: 'rch' },
+      h('div', { class: 'rct' }, h('b', null, t || 'Record'), h('div', { class: 'tiny muted' }, x.matched_fields.map(f => h('span', { class: 'tag' }, 'matched ' + f)),
+        n > 1 ? h('span', { class: 'badge b-running', title: 'Records with exactly the same values were merged' }, `${n} identical copies`) : null,
+        h('span', { class: 'mono' }, x.record_id))),
+      h('div', { class: 'rca' },
+        rec ? h('button', { class: 'sm', type: 'button', onclick: () => copyText(Object.entries(rec).filter(([, v]) => !empty(v)).map(([k, v]) => `${k}: ${show(v)}`).join('\n'), 'Record') }, 'Copy') : null,
+        h('button', { class: 'sm', type: 'button', onclick: () => recordDrawer(x.database_id, x.table_id, x.record_id, x.matched_fields) }, 'Details')));
+    if (!rec) return h('div', { class: 'card rcard' }, head, h('div', { class: 'muted' }, 'Value: ', (x.stored_values && x.stored_values.length ? x.stored_values : [x.value]).join(', ')));
+    const cols = Object.keys(rec).sort((a, b) => rank(a) - rank(b));
+    const filled = cols.filter(c => !empty(rec[c])), blank = cols.length - filled.length;
+    return h('div', { class: 'card rcard' }, head,
+      h('div', { class: 'rgrid' }, filled.map(c => h('div', { class: 'rf' + (x.matched_fields.includes(c) ? ' hit' : '') + (rank(c) === 2 ? ' wide' : '') },
+        h('span', null, c), h('div', null, show(rec[c]))))),
+      blank ? h('div', { class: 'tiny muted mt' }, `${blank} empty field(s) hidden`) : null);
+  };
   const renderResults = r => {
     if (!results.length) { mount(out, h('div', { class: 'card empty' }, `No records found for ${r.normalized} (${r.type}) in ${r.scope === 'all' ? 'enabled databases' : r.database_id}.`)); return; }
-    const groups = {};
-    results.forEach(x => { const k = x.database_id + '|' + x.table; (groups[k] ??= { db: x.database_name, dbid: x.database_id, table: x.table, rows: [] }).rows.push(x); });
-    mount(out, h('div', { class: 'row mb muted' }, `${results.length}${cursor ? '+' : ''} record(s) for `, h('b', null, r.normalized), ` · ${r.took_ms} ms · grouped by database and table`),
-      Object.values(groups).map(g => h('div', { class: 'card resgroup' }, h('div', { class: 'rgh' }, h('a', { href: `#/db/${g.dbid}` }, g.db), h('span', { class: 'muted' }, '›'), g.table, h('span', { class: 'badge' }, g.rows.length)),
-        h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Record ID', 'Matched fields', 'Value', ''].map(x => h('th', null, x)))),
-          h('tbody', null, g.rows.map(x => h('tr', { class: 'click', onclick: () => recordDrawer(x.database_id, x.table_id, x.record_id, x.matched_fields) },
-            h('td', { class: 'mono' }, x.record_id), h('td', null, x.matched_fields.map(f => h('span', { class: 'tag' }, f))), h('td', { class: 'mono' }, (x.stored_values && x.stored_values.length ? x.stored_values : [x.value]).join(', ')), h('td', null, h('a', { href: '#' , onclick: e => e.preventDefault() }, 'Details')))))))),
+    // merge exact duplicates (same table, same values) and keep how many there were
+    const groups = {}, uniq = [];
+    results.forEach(x => {
+      const g = (groups[x.database_id + '|' + x.table] ??= { db: x.database_name, dbid: x.database_id, table: x.table, items: new Map() });
+      const key = x.record ? JSON.stringify(Object.entries(x.record).filter(([c]) => !isId(c))) : x.record_id;
+      const it = g.items.get(key); if (it) it.n++; else { const v = { x, n: 1 }; g.items.set(key, v); }
+    });
+    Object.values(groups).forEach(g => g.items.forEach(v => v.x.record && uniq.push({ rec: v.x.record, n: v.n })));
+    const distinct = Object.values(groups).reduce((a, g) => a + g.items.size, 0);
+    mount(out,
+      h('div', { class: 'row mb muted' }, h('span', null, `${results.length}${cursor ? '+' : ''} record(s)`, distinct < results.length ? `, ${distinct} different` : '', ' for '), h('b', null, r.normalized),
+        h('button', { class: 'sm', type: 'button', onclick: () => copyText(r.normalized, 'Number') }, 'Copy'), h('span', null, `${r.took_ms} ms`)),
+      uniq.length > 1 ? glance(uniq) : null,
+      Object.values(groups).map(g => h('div', { class: 'resgroup mb' },
+        h('div', { class: 'rgh' }, h('a', { href: `#/db/${g.dbid}` }, g.db), h('span', { class: 'muted' }, '›'), g.table, h('span', { class: 'badge' }, g.items.size)),
+        [...g.items.values()].map(v => recCard(v.x, v.n)))),
       cursor ? h('button', { onclick: () => run(true) }, 'Load more') : null);
   };
-  const form = h('form', { class: 'card row', onsubmit: e => { e.preventDefault(); run(false); } }, typeSeg, value, scopeSel, country, h('button', { class: 'primary', type: 'submit' }, 'Search'));
+  const form = h('form', { class: 'card row searchform', onsubmit: e => { e.preventDefault(); run(false); } }, typeSeg, value, scopeSel, country, h('button', { class: 'primary', type: 'submit' }, 'Search'));
   mount(page, pageHead('Global Search', 'Exact mobile / email lookup across published, search-enabled databases you can access'), form, h('div', { class: 'mt' }, out));
   value.focus();
   if (params.value) run(false);

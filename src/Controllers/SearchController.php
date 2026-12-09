@@ -12,7 +12,16 @@ final class SearchController
     public static function uiSearch(Request $r): array
     {
         $p = Auth::requireUser($r);
-        return self::logged($r, $p, fn() => self::run($p, $r->json()), '/ui/search');
+        return self::logged($r, $p, function () use ($p, $r) {
+            $res = self::run($p, $r->json());
+            // the browser shows each hit as a full record card: attach the rows in one lookup per table
+            $records = self::recordsFor($p, $res['results']);
+            foreach ($res['results'] as &$x) {
+                $x['record'] = $records[$x['table_id'] . ':' . $x['version_id'] . ':' . $x['record_id']] ?? null;
+            }
+            unset($x);
+            return $res;
+        }, '/ui/search');
     }
 
     public static function uiDatabases(Request $r): array

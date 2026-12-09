@@ -306,6 +306,8 @@ function router() {
   const [path, query] = hash.split('?');
   const params = Object.fromEntries(new URLSearchParams(query || ''));
   document.querySelectorAll('.hdr nav a').forEach(a => a.classList.toggle('on', path.startsWith('/' + a.dataset.k) || (a.dataset.k === 'databases' && path.startsWith('/db/'))));
+  // on phones the menu scrolls sideways: keep the current page's tab in view
+  const on = document.querySelector('.hdr nav a.on'); if (on && on.parentElement.scrollWidth > on.parentElement.clientWidth) on.scrollIntoView({ block: 'nearest', inline: 'center' });
   if (currentCleanup) { try { currentCleanup(); } catch (e) {} currentCleanup = null; }
   for (const [re, fn] of routes) {
     const m = path.match(re);
